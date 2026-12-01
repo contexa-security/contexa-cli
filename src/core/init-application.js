@@ -470,6 +470,9 @@ function printPlan(context) {
   out(t(configKey, relative(installRoot, configPlan.filePath)));
   if (configPlan.importTarget) out(t('init.plan.import', relative(installRoot, configPlan.importTarget)));
   else out(t('init.plan.hostConfigKept'));
+  if (project.hostOwnsDatabase === null) {
+    console.log(chalk.yellow(`    ! ${t('init.plan.hostDatabaseUnknown', project.hostDatabaseReason)}`));
+  }
   console.log(chalk.white(`  ${t('init.plan.computer')}`));
   if (external) {
     out(t('init.plan.externalDb', external.url));

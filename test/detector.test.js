@@ -686,6 +686,92 @@ test('detector: hostOwnsDatabase from data-jpa, h2, spring.datasource.url, or no
   });
 });
 
+// seumstone-poc D-13: a Spring Cloud service whose database comes from the config server and
+// whose MyBatis comes through a shared module (the S3a copy's sm-sales) was told it had no
+// database, and init made Contexa's database the application's. When the files cannot tell, the
+// answer is "unknown" (null) and init leaves that setting out.
+test('detector: a config server or a shared module makes the host database unknown, not absent', async () => {
+  const boot = "plugins { id 'org.springframework.boot' version '3.5.4' }\n";
+  await withProject({
+    'build.gradle': boot + "dependencies {\n    implementation project(':sm-authz')\n"
+      + "    implementation 'org.springframework.boot:spring-boot-starter-web'\n"
+      + "    implementation 'org.springframework.cloud:spring-cloud-starter-config'\n}\n",
+    'src/main/resources/application.yml': 'spring:\n  application:\n    name: sm-sales\n  config:\n'
+      + '    import: "optional:configserver:${SM_CONFIG_URI:http://127.0.0.1:47888}"\n',
+  }, async (dir) => {
+    const result = await detectSpringProject(dir, { probeDocker: false });
+    assert.equal(result.hostOwnsDatabase, null);
+    assert.equal(result.hostDatabaseReason,
+      "org.springframework.cloud:spring-cloud-starter-config, spring.config.import=configserver, project(':sm-authz')");
+  });
+  await withProject({
+    'build.gradle': boot + "dependencies {\n    implementation 'org.springframework.boot:spring-boot-starter-web'\n"
+      + "    implementation 'org.springframework.cloud:spring-cloud-config-client'\n}\n",
+  }, async (dir) => {
+    const result = await detectSpringProject(dir, { probeDocker: false });
+    assert.equal(result.hostOwnsDatabase, null);
+    assert.equal(result.hostDatabaseReason, 'org.springframework.cloud:spring-cloud-config-client');
+  });
+  await withProject({
+    'build.gradle.kts': 'plugins { id("org.springframework.boot") version "3.5.4" }\n'
+      + 'dependencies {\n    implementation(project(":common"))\n'
+      + '    implementation("org.springframework.boot:spring-boot-starter-web")\n}\n',
+  }, async (dir) => {
+    const result = await detectSpringProject(dir, { probeDocker: false });
+    assert.equal(result.hostOwnsDatabase, null);
+    assert.equal(result.hostDatabaseReason, "project(':common')");
+  });
+  await withProject({
+    'build.gradle': boot + WEB_STARTER_GROOVY,
+    'src/main/resources/application.properties': 'spring.config.import=configserver:http://config:8888\n',
+  }, async (dir) => {
+    const result = await detectSpringProject(dir, { probeDocker: false });
+    assert.equal(result.hostOwnsDatabase, null);
+    assert.equal(result.hostDatabaseReason, 'spring.config.import=configserver');
+  });
+  await withProject({
+    'pom.xml': '<project><groupId>com.seum</groupId><artifactId>seum-parent</artifactId><version>1.0</version>'
+      + '<packaging>pom</packaging><modules><module>sales</module><module>common</module></modules></project>',
+    'common/pom.xml': '<project><parent><groupId>com.seum</groupId><artifactId>seum-parent</artifactId><version>1.0</version></parent>'
+      + '<artifactId>seum-common</artifactId></project>',
+    'sales/pom.xml': '<project><parent><groupId>com.seum</groupId><artifactId>seum-parent</artifactId><version>1.0</version></parent>'
+      + '<artifactId>sales</artifactId><dependencies>'
+      + '<dependency><groupId>org.springframework.boot</groupId><artifactId>spring-boot-starter-web</artifactId></dependency>'
+      + '<dependency><groupId>com.seum</groupId><artifactId>seum-common</artifactId></dependency>'
+      + '</dependencies></project>',
+  }, async (dir) => {
+    const result = await detectSpringProject(path.join(dir, 'sales'), { probeDocker: false });
+    assert.equal(result.hostOwnsDatabase, null);
+    assert.equal(result.hostDatabaseReason, 'com.seum:seum-common');
+  });
+});
+
+test('detector: a dependency that only shares the parent\'s group is no shared module', async () => {
+  await withProject({
+    'pom.xml': '<project><parent><groupId>org.springframework.boot</groupId>'
+      + '<artifactId>spring-boot-starter-parent</artifactId><version>3.5.4</version><relativePath/></parent>'
+      + '<groupId>com.example</groupId><artifactId>demo</artifactId>' + WEB_STARTER_MAVEN + '</project>',
+  }, async (dir) => {
+    const result = await detectSpringProject(dir, { probeDocker: false });
+    assert.equal(result.hostOwnsDatabase, false);
+    assert.equal(result.hostDatabaseReason, null);
+  });
+});
+
+test('detector: a database the files show still wins over a config server or a shared module', async () => {
+  await withProject({
+    'build.gradle': "plugins { id 'org.springframework.boot' version '3.5.4' }\n"
+      + "dependencies {\n    implementation project(':sm-authz')\n"
+      + "    implementation 'org.springframework.boot:spring-boot-starter-web'\n"
+      + "    implementation 'org.springframework.cloud:spring-cloud-starter-config'\n}\n",
+    'src/main/resources/application.yml': 'spring:\n  datasource:\n    url: ${SPRING_DATASOURCE_URL}\n',
+  }, async (dir) => {
+    const result = await detectSpringProject(dir, { probeDocker: false });
+    assert.equal(result.hostOwnsDatabase, true);
+    assert.equal(result.hostDatabaseReason, 'spring.datasource.url');
+  });
+});
+
 test('detector: collectHostConfigKeys reads properties and multi-document YAML, skipping profile documents', async () => {
   await withProject({
     'src/main/resources/application.properties': [

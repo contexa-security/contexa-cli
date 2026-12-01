@@ -92,6 +92,7 @@
   "init.plan.configUpdate": "Contexa 설정 파일 {0} 갱신",
   "init.plan.import": "{0}에 spring.config.import 한 줄 추가",
   "init.plan.hostConfigKept": "application.yml / application.properties는 그대로 둠",
+  "init.plan.hostDatabaseUnknown": "앱에 자기 DB가 있는지 파일만으로는 알 수 없어({0}), Contexa DB를 앱 DB로 쓰는 설정을 넣지 않았습니다. 앱에 자기 DB가 없으면 contexa.datasource.isolation.contexa-owned-application: true를 더하십시오.",
   "init.plan.computer": "이 PC에서",
   "init.plan.postgresCreate": "Docker로 pgvector PostgreSQL 실행 (127.0.0.1:{0}, 내 프로젝트들이 함께 사용)",
   "init.plan.postgresStart": "Contexa 로컬 PostgreSQL 다시 실행 (127.0.0.1:{0})",

@@ -80,7 +80,8 @@ function providerKey(provider) {
 //   database: { url, username, password } with the values the local services use
 //   provider: 'ollama' | 'openai' | 'anthropic'
 //   ollamaBaseUrl: when Ollama serves chat or embeddings
-//   hostOwnsDatabase: the application has its own DataSource
+//   hostOwnsDatabase: the application has its own DataSource (true), has none (false), or it
+//     cannot be told from the files (null: a config server or a shared module may bring one)
 //   hostConfigKeys: leaf keys the application already sets (kebab-case)
 //   credentialsImport: the credentials file holds something this application needs (the
 //     admin-console password), also without an API key
@@ -119,8 +120,12 @@ function buildContexaSettings(options) {
   put('contexa.datasource.password', database.password === null
     ? '${CONTEXA_DB_PASSWORD}'
     : `\${CONTEXA_DB_PASSWORD:${database.password}}`);
-  // Without a database of its own, the application's DataSource has to be Contexa's.
-  put('contexa.datasource.isolation.contexa-owned-application', !hostOwnsDatabase);
+  // Without a database of its own, the application's DataSource has to be Contexa's. When that
+  // cannot be told from the files, the setting is left out and Contexa leaves the application's
+  // DataSource to the application (its default); init says how to add it.
+  if (hostOwnsDatabase !== null) {
+    put('contexa.datasource.isolation.contexa-owned-application', !hostOwnsDatabase);
+  }
   put('contexa.security.zerotrust.mode', 'SHADOW');
 
   const chatPriority = provider === 'anthropic' ? 'anthropic,ollama' : provider;

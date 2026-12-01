@@ -92,6 +92,7 @@
   "init.plan.configUpdate": "update the Contexa settings in {0}",
   "init.plan.import": "add one spring.config.import line to {0}",
   "init.plan.hostConfigKept": "leave your application.yml / application.properties unchanged",
+  "init.plan.hostDatabaseUnknown": "Whether the application has its own database could not be told from its files ({0}), so the setting that makes Contexa's database the application's is not written. If the application has no database of its own, add contexa.datasource.isolation.contexa-owned-application: true.",
   "init.plan.computer": "On this computer",
   "init.plan.postgresCreate": "start PostgreSQL with pgvector in Docker (127.0.0.1:{0}, shared by your projects)",
   "init.plan.postgresStart": "start the local Contexa PostgreSQL again (127.0.0.1:{0})",

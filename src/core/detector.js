@@ -239,17 +239,112 @@ async function detectHostSecurityAlternative(result) {
   return coordinate ? `${coordinate.group}:${coordinate.artifact}` : null;
 }
 
+// A database can also reach the application from where this build file and the local config
+// files do not show it: a config server (Spring Cloud Config) or another module of the same
+// build that brings a database starter (seumstone-poc finding D-13: a service of a Spring Cloud
+// build whose MyBatis came through a shared module and whose DataSource came from the config
+// server was told it had none, and Contexa's database became the application's).
+const HOST_CONFIG_SERVER_ARTIFACTS = [
+  ['org.springframework.cloud', /^spring-cloud-(?:starter-config|config-client)$/],
+];
+
+// owns: true (the application has its own database), false (it has none), or null (it cannot be
+// told from the files: a config server or a shared module may bring one). Only false makes
+// Contexa's database the application's; null leaves that setting out, so the application's own
+// DataSource stays as it is.
 async function detectHostDatabase(result) {
   const source = await readIfExists(result.buildFilePath);
-  if (source) {
-    const model = result.buildTool === 'maven' ? parseMavenModel(source) : parseGradleModel(source);
+  const model = source ? (result.buildTool === 'maven' ? parseMavenModel(source) : parseGradleModel(source)) : null;
+  if (model) {
     const coordinate = model.dependencies.find(item => HOST_DATABASE_ARTIFACTS.some(([group, artifact]) =>
       item.group === group && artifact.test(item.artifact)));
     if (coordinate) return { owns: true, reason: `${coordinate.group}:${coordinate.artifact}` };
   }
-  const keys = await collectHostConfigKeys([...result.applicationConfigPaths, ...(result.configDirPaths || [])]);
+  const configPaths = [...result.applicationConfigPaths, ...(result.configDirPaths || [])];
+  const keys = await collectHostConfigKeys(configPaths);
   if (keys.has('spring.datasource.url')) return { owns: true, reason: 'spring.datasource.url' };
+  const unknown = [];
+  if (model) {
+    const configClient = model.dependencies.find(item => HOST_CONFIG_SERVER_ARTIFACTS.some(([group, artifact]) =>
+      item.group === group && artifact.test(item.artifact)));
+    if (configClient) unknown.push(`${configClient.group}:${configClient.artifact}`);
+  }
+  if (await importsConfigServer(configPaths)) unknown.push('spring.config.import=configserver');
+  const shared = model ? await sharedModuleDependency(result, model) : null;
+  if (shared) unknown.push(shared);
+  if (unknown.length > 0) return { owns: null, reason: unknown.join(', ') };
   return { owns: false, reason: null };
+}
+
+// A dependency on another module of the same build: Gradle's project(':name'), or in Maven a
+// dependency on a module the parent directory's pom lists (a sibling module of this repository;
+// a dependency that merely shares the parent's group, as spring-boot-starter-web shares
+// spring-boot-starter-parent's, is no module of the build).
+async function sharedModuleDependency(result, model) {
+  if (result.buildTool === 'maven') {
+    const parentDir = path.dirname(result.projectDir);
+    const parentSource = await readIfExists(path.join(parentDir, 'pom.xml'));
+    if (!parentSource) return null;
+    let modules;
+    try {
+      modules = parseMavenModel(parentSource).modules;
+    } catch {
+      return null;
+    }
+    const siblings = new Set();
+    for (const module of modules) {
+      const moduleSource = await readIfExists(path.join(parentDir, module, 'pom.xml'));
+      if (!moduleSource) continue;
+      try {
+        const name = parseMavenModel(moduleSource).projectName;
+        if (name) siblings.add(name);
+      } catch {
+        // A module whose pom cannot be read is no sibling this check can name.
+      }
+    }
+    const sibling = model.dependencies.find(item => siblings.has(item.artifact));
+    return sibling ? `${sibling.group}:${sibling.artifact}` : null;
+  }
+  const block = model.topLevelDependencies && model.topLevelDependencies.block;
+  if (!block) return null;
+  const { tokens } = model;
+  for (let index = block.openTokenIndex + 1; index < block.closeTokenIndex - 2; index++) {
+    if (tokens[index].type === 'identifier' && tokens[index].value === 'project'
+        && tokens[index + 1].value === '(' && tokens[index + 2].type === 'string') {
+      return `project('${tokens[index + 2].value}')`;
+    }
+  }
+  return null;
+}
+
+// Whether the application's own config files import a config server (spring.config.import with
+// configserver:), outside profile-specific documents as collectHostConfigKeys reads them.
+async function importsConfigServer(configPaths = []) {
+  const yaml = require('js-yaml');
+  const names = value => (Array.isArray(value) ? value : [value]).filter(item => typeof item === 'string');
+  for (const file of configPaths) {
+    const name = path.basename(file);
+    if (!/^application\.(?:yml|yaml|properties)$/.test(name)) continue;
+    const text = await readIfExists(file);
+    if (!text || isContexaSettings(text)) continue;
+    if (name.endsWith('.properties')) {
+      for (const line of text.split(/\r?\n/)) {
+        const match = line.match(/^\s*spring\.config\.import\s*[=:]\s*(.*)$/);
+        if (match && match[1].includes('configserver:')) return true;
+      }
+      continue;
+    }
+    try {
+      for (const document of yaml.loadAll(text)) {
+        const config = document && document.spring && document.spring.config;
+        if (!config || config.activate) continue;
+        if (names(config.import).some(item => item.includes('configserver:'))) return true;
+      }
+    } catch {
+      // An unreadable host file is reported by doctor.
+    }
+  }
+  return false;
 }
 
 // Leaf keys (relaxed: kebab-case, lower-case) set in the host's own application config files.

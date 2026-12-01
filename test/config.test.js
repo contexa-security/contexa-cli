@@ -141,6 +141,14 @@ test('contexa-owned-application is the opposite of hostOwnsDatabase', () => {
   assert.equal(settingsFor({ hostOwnsDatabase: true }).contexa.datasource.isolation['contexa-owned-application'], false);
 });
 
+// seumstone-poc D-13: when the files cannot tell whether the application has a database of its
+// own, the setting is left out, so Contexa keeps the application's DataSource the application's.
+test('contexa-owned-application is left out when the host database is unknown', () => {
+  const datasource = settingsFor({ hostOwnsDatabase: null }).contexa.datasource;
+  assert.equal(datasource.isolation, undefined);
+  assert.equal(datasource.url, '${CONTEXA_DB_URL:jdbc:postgresql://127.0.0.1:55432/contexa_shop}');
+});
+
 test('an external database without a known password asks for CONTEXA_DB_PASSWORD', () => {
   const settings = settingsFor({ database: { url: 'jdbc:postgresql://db.example:5432/app', username: 'app', password: null } });
   assert.equal(settings.contexa.datasource.url, '${CONTEXA_DB_URL:jdbc:postgresql://db.example:5432/app}');
