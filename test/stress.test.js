@@ -24,9 +24,9 @@ async function makeProject(layout) {
 }
 
 // ============================================================
-// G. Build tool variety (Maven / Gradle / multi-module)
+// Build tool variety (Maven / Gradle / multi-module)
 // ============================================================
-test('G1: Maven dependencyManagement does NOT receive the contexa starter', async () => {
+test('Maven dependencyManagement does NOT receive the contexa starter', async () => {
   const dir = await makeProject({
     'pom.xml': `<project>\n  <dependencyManagement>\n    <dependencies>\n      <dependency><groupId>org.springframework.boot</groupId><artifactId>spring-boot-dependencies</artifactId><version>3.5.4</version><type>pom</type><scope>import</scope></dependency>\n    </dependencies>\n  </dependencyManagement>\n  <dependencies>\n    <dependency><groupId>org.springframework.boot</groupId><artifactId>spring-boot-starter</artifactId></dependency>\n  </dependencies>\n</project>`,
   });
@@ -39,7 +39,7 @@ test('G1: Maven dependencyManagement does NOT receive the contexa starter', asyn
   } finally { await fs.remove(dir); }
 });
 
-test('G2: Maven idempotency - re-injection is a no-op', async () => {
+test('Maven idempotency - re-injection is a no-op', async () => {
   const dir = await makeProject({
     'pom.xml': `<project><dependencies><dependency><groupId>ai.ctxa</groupId><artifactId>spring-boot-starter-contexa</artifactId><version>0.1.0</version></dependency></dependencies></project>`,
   });
@@ -49,7 +49,7 @@ test('G2: Maven idempotency - re-injection is a no-op', async () => {
   } finally { await fs.remove(dir); }
 });
 
-test('G3: Gradle Groovy idempotency - re-injection is a no-op', async () => {
+test('Gradle Groovy idempotency - re-injection is a no-op', async () => {
   const dir = await makeProject({
     'build.gradle': `dependencies {\n  implementation 'ai.ctxa:spring-boot-starter-contexa:0.1.0'\n}\n`,
   });
@@ -59,7 +59,7 @@ test('G3: Gradle Groovy idempotency - re-injection is a no-op', async () => {
   } finally { await fs.remove(dir); }
 });
 
-test('G4: Gradle multi-module - sub-module init detects starter from parent build.gradle', async () => {
+test('Gradle multi-module - sub-module init detects starter from parent build.gradle', async () => {
   const dir = await makeProject({
     'settings.gradle': `rootProject.name = 'monorepo'\ninclude 'svc-a'\n`,
     'build.gradle': `subprojects {\n  dependencies {\n    implementation 'ai.ctxa:spring-boot-starter-contexa:0.1.0'\n  }\n}\n`,
@@ -73,7 +73,7 @@ test('G4: Gradle multi-module - sub-module init detects starter from parent buil
   } finally { await fs.remove(dir); }
 });
 
-test('G5: Gradle multi-module - parent has no starter, sub-module is correctly seen as missing', async () => {
+test('Gradle multi-module - parent has no starter, sub-module is correctly seen as missing', async () => {
   const dir = await makeProject({
     'settings.gradle': `rootProject.name = 'monorepo'\ninclude 'svc-a'\n`,
     'build.gradle': `subprojects { repositories { mavenCentral() } }\n`,
@@ -85,7 +85,7 @@ test('G5: Gradle multi-module - parent has no starter, sub-module is correctly s
   } finally { await fs.remove(dir); }
 });
 
-test('G6: Gradle settings.gradle rootProject.name becomes projectName', async () => {
+test('Gradle settings.gradle rootProject.name becomes projectName', async () => {
   const dir = await makeProject({
     'settings.gradle': `rootProject.name = 'my-pretty-app'\n`,
     'build.gradle': `dependencies {\n  implementation 'org.springframework.boot:spring-boot-starter'\n}\n`,
@@ -96,7 +96,7 @@ test('G6: Gradle settings.gradle rootProject.name becomes projectName', async ()
   } finally { await fs.remove(dir); }
 });
 
-test('G7: Gradle settings.gradle.kts (Kotlin) rootProject name extraction', async () => {
+test('Gradle settings.gradle.kts (Kotlin) rootProject name extraction', async () => {
   const dir = await makeProject({
     'settings.gradle.kts': `rootProject.name = "kotlin-app"\n`,
     'build.gradle.kts': `dependencies {\n    implementation("org.springframework.boot:spring-boot-starter")\n}\n`,
@@ -107,7 +107,7 @@ test('G7: Gradle settings.gradle.kts (Kotlin) rootProject name extraction', asyn
   } finally { await fs.remove(dir); }
 });
 
-test('G8: directory basename fallback when no settings.gradle exists', async () => {
+test('directory basename fallback when no settings.gradle exists', async () => {
   const dir = await makeProject({
     'build.gradle': `dependencies {\n  implementation 'org.springframework.boot:spring-boot-starter'\n}\n`,
   });
@@ -119,10 +119,10 @@ test('G8: directory basename fallback when no settings.gradle exists', async () 
 });
 
 // ============================================================
-// K. @EnableAISecurity detection
+// @EnableAISecurity detection
 // ============================================================
 
-test('K1: detector recognizes @EnableAISecurity in src/main/java', async () => {
+test('detector recognizes @EnableAISecurity in src/main/java', async () => {
   const dir = await makeProject({
     'build.gradle': `dependencies {\n  implementation 'org.springframework.boot:spring-boot-starter'\n}\n`,
     'src/main/java/com/example/App.java':
@@ -136,7 +136,7 @@ test('K1: detector recognizes @EnableAISecurity in src/main/java', async () => {
   } finally { await fs.remove(dir); }
 });
 
-test('K2: detector reports hasEnableAiSecurity=false when no Java sources', async () => {
+test('detector reports hasEnableAiSecurity=false when no Java sources', async () => {
   const dir = await makeProject({
     'build.gradle': `dependencies {\n  implementation 'org.springframework.boot:spring-boot-starter'\n}\n`,
   });
@@ -146,7 +146,7 @@ test('K2: detector reports hasEnableAiSecurity=false when no Java sources', asyn
   } finally { await fs.remove(dir); }
 });
 
-test('K3: detector reports hasEnableAiSecurity=false when annotation is absent', async () => {
+test('detector reports hasEnableAiSecurity=false when annotation is absent', async () => {
   const dir = await makeProject({
     'build.gradle': `dependencies {\n  implementation 'org.springframework.boot:spring-boot-starter'\n}\n`,
     'src/main/java/com/example/App.java':

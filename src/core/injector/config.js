@@ -20,10 +20,10 @@ const CONFIG_DIR_FILE = path.join('src', 'main', 'resources', 'config', 'applica
 const FALLBACK_FILE = path.join('src', 'main', 'resources', 'application-contexa.yml');
 const FALLBACK_IMPORT = 'optional:classpath:application-contexa.yml';
 const CREDENTIALS_IMPORT = 'optional:file:${user.home}/.contexa/credentials.properties';
-// The core creates one administrator with this password at the first start (O-7a); contexa init
+// The core creates one administrator with this password at the first start; contexa init
 // keeps the password in the credentials file, never in the project.
 const ADMIN_PASSWORD_PROPERTY = 'contexa.iam.seed.admin.password';
-// Spring Boot's default user in an application that keeps its own sign-in (F-50). The value is kept
+// Spring Boot's default user in an application that keeps its own sign-in. The value is kept
 // with a {noop} prefix: Contexa's delegating password encoder cannot check a password without one.
 const APP_USER_PASSWORD_PROPERTY = 'spring.security.user.password';
 const USER_CONFIG_DIR_FILES = ['application.yml', 'application.yaml', 'application.properties'];
@@ -134,7 +134,11 @@ function buildContexaSettings(options) {
   put('contexa.llm.selection.chat.priority', chatPriority);
   put('contexa.llm.selection.embedding.mode', 'fixed');
   put('contexa.llm.selection.embedding.priority', embeddingPriority);
-  if (embeddingPriority === 'openai') put('spring.ai.openai.embedding.options.model', OPENAI_EMBEDDING_MODEL);
+  // Spring AI 2 names the property without "options"; the older name is still read, so an application that set either
+  // has chosen its embedding model already.
+  if (embeddingPriority === 'openai' && !hostConfigKeys.has('spring.ai.openai.embedding.options.model')) {
+    put('spring.ai.openai.embedding.model', OPENAI_EMBEDDING_MODEL);
+  }
   if (ollamaBaseUrl) {
     put('contexa.llm.chat.ollama.base-url', `\${CONTEXA_OLLAMA_BASE_URL:${ollamaBaseUrl}}`);
     put('contexa.llm.chat.ollama.model', chatModel);

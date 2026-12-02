@@ -10,11 +10,11 @@
   "starter": {
     "groupId": "ai.ctxa",
     "artifactId": "spring-boot-starter-contexa",
-    "version": "0.2.1"
+    "version": "0.3.0"
   },
   "dependencyVersions": {
-    "springAiBom": "1.1.8",
-    "sampleSpringBoot": "3.5.16"
+    "springAiBom": "2.1.0",
+    "sampleSpringBoot": "4.2.0"
   },
   "assets": [
     {"os": "linux", "arch": "x64", "file": "contexa-linux-x64", "checksumFile": "contexa-linux-x64.sha256", "codeSignature": "unsigned-snapshot"},

@@ -686,23 +686,23 @@ test('detector: hostOwnsDatabase from data-jpa, h2, spring.datasource.url, or no
   });
 });
 
-// seumstone-poc D-13: a Spring Cloud service whose database comes from the config server and
-// whose MyBatis comes through a shared module (the S3a copy's sm-sales) was told it had no
-// database, and init made Contexa's database the application's. When the files cannot tell, the
-// answer is "unknown" (null) and init leaves that setting out.
+// A Spring Cloud service whose database comes from the config server and whose MyBatis comes
+// through a shared module must not be told it has no database, or init makes Contexa's database
+// the application's. When the files cannot tell, the answer is "unknown" (null) and init leaves
+// that setting out.
 test('detector: a config server or a shared module makes the host database unknown, not absent', async () => {
   const boot = "plugins { id 'org.springframework.boot' version '3.5.4' }\n";
   await withProject({
-    'build.gradle': boot + "dependencies {\n    implementation project(':sm-authz')\n"
+    'build.gradle': boot + "dependencies {\n    implementation project(':acme-authz')\n"
       + "    implementation 'org.springframework.boot:spring-boot-starter-web'\n"
       + "    implementation 'org.springframework.cloud:spring-cloud-starter-config'\n}\n",
-    'src/main/resources/application.yml': 'spring:\n  application:\n    name: sm-sales\n  config:\n'
+    'src/main/resources/application.yml': 'spring:\n  application:\n    name: acme-sales\n  config:\n'
       + '    import: "optional:configserver:${SM_CONFIG_URI:http://127.0.0.1:47888}"\n',
   }, async (dir) => {
     const result = await detectSpringProject(dir, { probeDocker: false });
     assert.equal(result.hostOwnsDatabase, null);
     assert.equal(result.hostDatabaseReason,
-      "org.springframework.cloud:spring-cloud-starter-config, spring.config.import=configserver, project(':sm-authz')");
+      "org.springframework.cloud:spring-cloud-starter-config, spring.config.import=configserver, project(':acme-authz')");
   });
   await withProject({
     'build.gradle': boot + "dependencies {\n    implementation 'org.springframework.boot:spring-boot-starter-web'\n"
@@ -730,19 +730,19 @@ test('detector: a config server or a shared module makes the host database unkno
     assert.equal(result.hostDatabaseReason, 'spring.config.import=configserver');
   });
   await withProject({
-    'pom.xml': '<project><groupId>com.seum</groupId><artifactId>seum-parent</artifactId><version>1.0</version>'
+    'pom.xml': '<project><groupId>com.acme</groupId><artifactId>acme-parent</artifactId><version>1.0</version>'
       + '<packaging>pom</packaging><modules><module>sales</module><module>common</module></modules></project>',
-    'common/pom.xml': '<project><parent><groupId>com.seum</groupId><artifactId>seum-parent</artifactId><version>1.0</version></parent>'
-      + '<artifactId>seum-common</artifactId></project>',
-    'sales/pom.xml': '<project><parent><groupId>com.seum</groupId><artifactId>seum-parent</artifactId><version>1.0</version></parent>'
+    'common/pom.xml': '<project><parent><groupId>com.acme</groupId><artifactId>acme-parent</artifactId><version>1.0</version></parent>'
+      + '<artifactId>acme-common</artifactId></project>',
+    'sales/pom.xml': '<project><parent><groupId>com.acme</groupId><artifactId>acme-parent</artifactId><version>1.0</version></parent>'
       + '<artifactId>sales</artifactId><dependencies>'
       + '<dependency><groupId>org.springframework.boot</groupId><artifactId>spring-boot-starter-web</artifactId></dependency>'
-      + '<dependency><groupId>com.seum</groupId><artifactId>seum-common</artifactId></dependency>'
+      + '<dependency><groupId>com.acme</groupId><artifactId>acme-common</artifactId></dependency>'
       + '</dependencies></project>',
   }, async (dir) => {
     const result = await detectSpringProject(path.join(dir, 'sales'), { probeDocker: false });
     assert.equal(result.hostOwnsDatabase, null);
-    assert.equal(result.hostDatabaseReason, 'com.seum:seum-common');
+    assert.equal(result.hostDatabaseReason, 'com.acme:acme-common');
   });
 });
 
@@ -761,7 +761,7 @@ test('detector: a dependency that only shares the parent\'s group is no shared m
 test('detector: a database the files show still wins over a config server or a shared module', async () => {
   await withProject({
     'build.gradle': "plugins { id 'org.springframework.boot' version '3.5.4' }\n"
-      + "dependencies {\n    implementation project(':sm-authz')\n"
+      + "dependencies {\n    implementation project(':acme-authz')\n"
       + "    implementation 'org.springframework.boot:spring-boot-starter-web'\n"
       + "    implementation 'org.springframework.cloud:spring-cloud-starter-config'\n}\n",
     'src/main/resources/application.yml': 'spring:\n  datasource:\n    url: ${SPRING_DATASOURCE_URL}\n',
@@ -850,7 +850,7 @@ test('detector: keys in the application\'s own config/application.* count, the f
   });
 });
 
-test('detector: users or OAuth2 of the application\'s own (F-50)', async () => {
+test('detector: users or OAuth2 of the application\'s own', async () => {
   const security = "plugins { id 'org.springframework.boot' version '3.5.4' }\ndependencies {\n  implementation 'org.springframework.boot:spring-boot-starter-web'\n  implementation 'org.springframework.boot:spring-boot-starter-security'\n";
   const chain = 'package a;\n@Configuration class S {\n  @Bean SecurityFilterChain c(HttpSecurity http) throws Exception { return http.httpBasic(Customizer.withDefaults()).build(); }\n}\n';
   await withProject({ 'build.gradle': `${security}}\n`, 'src/main/java/a/S.java': chain }, async dir => {

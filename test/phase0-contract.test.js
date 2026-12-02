@@ -65,7 +65,7 @@ async function createSpringFixture(prefix) {
   const build = path.join(project, 'build.gradle');
   const yml = path.join(project, 'src/main/resources/application.yml');
   const source = path.join(project, 'src/main/java/example/SampleApplication.java');
-  const originalBuild = "plugins { id 'org.springframework.boot' version '3.5.4' }\ndependencies { implementation 'org.springframework.boot:spring-boot-starter-web' }\n";
+  const originalBuild = "plugins { id 'org.springframework.boot' version '4.2.0' }\ndependencies { implementation 'org.springframework.boot:spring-boot-starter-webmvc' }\n";
   const originalYml = "server:\n  port: 9080\nspring:\n  datasource:\n    url: jdbc:postgresql://127.0.0.1:35433/host-owned\n  security:\n    user:\n      name: host-user\n      password: host-password\n  ai:\n    provider: host-owned\n";
   await fs.outputFile(build, originalBuild, 'utf8');
   await fs.outputFile(path.join(project, 'settings.gradle'), "rootProject.name = 'phase0-fixture'\n", 'utf8');
@@ -75,7 +75,7 @@ async function createSpringFixture(prefix) {
   return { project, build, yml, source, originalBuild, originalYml, originalSource };
 }
 
-test('Phase 0 release and primary-command contract has one canonical source', () => {
+test('Release and primary-command contract has one canonical source', () => {
   assert.equal(releaseManifest.cliVersion, packageJson.version);
   // The version is raised in package.json and in the manifest together; the release stops at a mismatch.
   assert.equal(releaseManifest.cliVersion, require('../package.json').version);
@@ -88,7 +88,7 @@ test('Phase 0 release and primary-command contract has one canonical source', ()
     'contexa doctor',
     'contexa reset',
   ]);
-  assert.deepEqual(releaseManifest.dependencyVersions, { springAiBom: '1.1.8', sampleSpringBoot: '3.5.16' });
+  assert.deepEqual(releaseManifest.dependencyVersions, { springAiBom: '2.1.0', sampleSpringBoot: '4.2.0' });
   assert.equal('resources' in releaseManifest, false, 'no downloadable resources (GeoLite2) any more');
   const common = fs.readFileSync(path.join(root, 'src/core/injector/common.js'), 'utf8');
   assert.match(common, /releaseManifest\.starter\.version/);
@@ -157,7 +157,7 @@ test('init prints the complete plan before the first filesystem mutation', async
   }
 });
 
-test('Phase 1 release assets, compatibility and signed-manifest workflow are consistent', () => {
+test('Release assets, compatibility and signed-manifest workflow are consistent', () => {
   assert.deepEqual(releaseManifest.assets.map(({ os, arch, file, checksumFile, codeSignature }) => ({
     os, arch, file, checksumFile, codeSignature,
   })), [
@@ -215,7 +215,7 @@ test('Phase 1 release assets, compatibility and signed-manifest workflow are con
   assert.equal(fs.existsSync(path.join(root, '.github/workflows/phase6-extreme.yml')), false);
 });
 
-test('Phase 0 snapshot channel is derived, signed, and published from the release contract', () => {
+test('Snapshot channel is derived, signed, and published from the release contract', () => {
   const workflow = fs.readFileSync(path.join(root, '.github/workflows/release.yml'), 'utf8');
   assert.match(workflow, /schemaVersion: 1/);
   assert.match(workflow, /channel: release\.channel/);
@@ -919,7 +919,7 @@ test('manifestless repeated reset is a safe no-op', async () => {
 
 test('async command error matrix returns non-zero without success or residual child processes', async t => {
   const rootDir = await fs.mkdtemp(path.join(os.tmpdir(), 'ctxa-phase2-error-matrix-'));
-  const boot4 = await createGradleProject(rootDir, 'boot4', { bootVersion: '4.0.1' });
+  const boot4 = await createGradleProject(rootDir, 'boot50', { bootVersion: '5.0.0' });
   const plain = path.join(rootDir, 'plain');
   const corruptReset = path.join(rootDir, 'corrupt-reset');
   const emptyFolder = path.join(rootDir, 'empty-doctor');
@@ -927,7 +927,7 @@ test('async command error matrix returns non-zero without success or residual ch
   await fs.outputFile(path.join(corruptReset, 'contexa', 'manifest.json'), '{invalid', 'utf8');
   await fs.ensureDir(emptyFolder);
   const cases = [
-    { name: 'init on Spring Boot 4', args: ['init', '--yes', '--dir', boot4], code: /SPRING_BOOT_UNSUPPORTED/ },
+    { name: 'init on Spring Boot 5.0', args: ['init', '--yes', '--dir', boot4], code: /SPRING_BOOT_UNSUPPORTED/ },
     { name: 'init without Spring Boot', args: ['init', '--yes', '--dir', plain], code: /SPRING_BOOT_REQUIRED/ },
     { name: 'init with an unknown provider', args: ['init', '--yes', '--provider', 'invalid-provider', '--dir', boot4], code: /invalid-provider/ },
     { name: 'reset with a corrupt record', args: ['reset', '--yes', '--dir', corruptReset], code: /MANIFEST/ },
@@ -990,8 +990,8 @@ test('init provenance distinguishes a user starter and preserves post-init user 
       releaseManifest.starter.version,
     ].join(':');
     const preinstalled = (await fs.readFile(userBuild, 'utf8')).replace(
-      "    implementation 'org.springframework.boot:spring-boot-starter-web'",
-      `    implementation 'org.springframework.boot:spring-boot-starter-web'\n    implementation '${userStarterCoordinate}'`
+      "    implementation 'org.springframework.boot:spring-boot-starter-webmvc'",
+      `    implementation 'org.springframework.boot:spring-boot-starter-webmvc'\n    implementation '${userStarterCoordinate}'`
     );
     await fs.writeFile(userBuild, preinstalled, 'utf8');
     const initUserOwned = cli(['init', '--yes', '--dir', userOwned]);

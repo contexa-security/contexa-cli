@@ -160,6 +160,22 @@ test('en and ko messages use the same positional placeholders', () => {
   assert.deepEqual(mismatched, []);
 });
 
+test('the Spring Boot version messages name 4.x, the versions Contexa 0.3.x runs on, in both languages', () => {
+  const keys = [
+    'init.warn.bootUnknown', 'init.error.boot4', 'init.error.bootOld',
+    'run.hint.boot4', 'doctor.boot.unknown', 'doctor.boot.fix',
+  ];
+  for (const bundle of [en, ko]) {
+    for (const key of keys) {
+      assert.match(bundle[key], /4\.x/, key);
+      assert.doesNotMatch(bundle[key], /4\.2|3\.5|3\.x/, key);
+    }
+    assert.match(bundle['init.error.boot4'], /Spring Boot 5/, 'the too-new message says which versions are not supported yet');
+  }
+  assert.equal('init.error.boot4Dependencies' in en, false, 'no check of Spring Boot 4 starter names any more');
+  assert.equal('init.error.boot4Dependencies' in ko, false);
+});
+
 test('every key passed to t() in src exists in en.json', () => {
   const namespaces = [...new Set(Object.keys(en).map(key => key.split('.')[0]))];
   const direct = /\bt\(\s*'([^']+)'/g;

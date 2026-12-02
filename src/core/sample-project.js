@@ -1,8 +1,10 @@
 'use strict';
 
-// A small Spring Boot 3.5 application to try Contexa with, created when `contexa init` runs in a
-// folder without a Spring Boot project. start.spring.io only generates Spring Boot 4 now, which
-// Contexa does not support yet, so this is the shortest way to a working first run.
+// A small Spring Boot 4.2 application to try Contexa with, created when `contexa init` runs in a
+// folder without a Spring Boot project. It is on the Spring Boot version Contexa is built with,
+// which a project generator need not offer, so this is the shortest way to a working first run.
+// The web starter has its Spring Boot 4 name (spring-boot-starter-webmvc; the 3.x name
+// spring-boot-starter-web still resolves in 4.2 but is deprecated in favor of it).
 //
 // Maven with the script-only wrapper: nothing but Java 17+ has to be installed.
 
@@ -12,7 +14,7 @@ const { MVNW, MVNW_CMD, WRAPPER_PROPERTIES } = require('../templates/maven-wrapp
 const releaseManifest = require('../../release-manifest.json');
 
 const SAMPLE_SPRING_BOOT_VERSION = (releaseManifest.dependencyVersions
-  && releaseManifest.dependencyVersions.sampleSpringBoot) || '3.5.16';
+  && releaseManifest.dependencyVersions.sampleSpringBoot) || '4.2.0';
 const SUBFOLDER = 'contexa-demo';
 
 // An application name starting with "contexa-" makes Contexa treat the application as its own
@@ -75,7 +77,7 @@ async function createSampleProject(targetDir) {
     <dependencies>
         <dependency>
             <groupId>org.springframework.boot</groupId>
-            <artifactId>spring-boot-starter-web</artifactId>
+            <artifactId>spring-boot-starter-webmvc</artifactId>
         </dependency>
     </dependencies>
     <build>

@@ -71,7 +71,7 @@ async function main() {
       }
     });
 
-    const project = await createGradleProject(sandbox.root, 'smoke-app', { bootVersion: '3.5.4', security: true });
+    const project = await createGradleProject(sandbox.root, 'smoke-app', { bootVersion: '4.2.0', security: true });
     const before = await snapshotDirectory(project);
     const buildPath = path.join(project, 'build.gradle');
     const configPath = path.join(project, 'src', 'main', 'resources', 'config', 'application.yml');

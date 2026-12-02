@@ -1,6 +1,6 @@
 'use strict';
 
-// `contexa init`: add Contexa to a Spring Boot 3 application and get it running.
+// `contexa init`: add Contexa to a Spring Boot 4 application and get it running.
 //
 //   1. Find the application (or create a sample one in an empty folder).
 //   2. Check what would stop it before anything is changed: Spring Boot and Java versions,
@@ -190,41 +190,17 @@ function javaMajorVersion() {
   return major === 1 ? Number(match[2]) : major;
 }
 
-// Spring Boot versions Contexa 0.1.x starts on: 3.5.x. On 3.4 and older its task executor bean
-// clashes with the one Spring Boot names taskExecutor, and the application does not start (F-52);
-// 4.x is not supported yet.
+// Spring Boot versions Contexa 0.3.x starts on: every 4.x line. The application's Spring Boot dependency management
+// decides the Spring Framework, Spring Security and Spring Data versions, and Contexa uses only what every 4.x line has.
+// Spring Boot 3 and older are not supported, and Spring Boot 5 is not supported yet. Contexa refuses the same versions
+// when it starts.
 function bootSupport(version) {
-  const match = String(version || '').match(/^(\d+)\.(\d+)/);
+  const match = String(version || '').match(/^(\d+)\.\d+/);
   if (!match) return 'unknown';
-  const [major, minor] = [Number(match[1]), Number(match[2])];
-  if (major >= 4) return 'too-new';
-  if (major < 3 || (major === 3 && minor < 5)) return 'too-old';
+  const major = Number(match[1]);
+  if (major < 4) return 'too-old';
+  if (major > 4) return 'too-new';
   return 'supported';
-}
-
-// Starters that exist only since Spring Boot 4 (renamed or new there), with the name they have in 3.5. A build
-// file that went back from Boot 4 to 3.5 by changing the plugin version alone still names them, cannot resolve
-// them, and init would only find out at the dependency check, after the local services and the models (several GB)
-// were prepared. They are found before anything is changed.
-function boot4OnlyStarters(buildFilePath) {
-  let text;
-  try {
-    text = fs.readFileSync(buildFilePath, 'utf8');
-  } catch {
-    return [];
-  }
-  const found = new Map();
-  const names = [
-    ...text.matchAll(/org\.springframework\.boot:(spring-boot-starter-[a-z0-9-]+)/g),
-    ...text.matchAll(/<artifactId>\s*(spring-boot-starter-[a-z0-9-]+)\s*<\/artifactId>/g),
-  ].map(match => match[1]);
-  for (const name of names) {
-    if (name === 'spring-boot-starter-webmvc') found.set(name, 'spring-boot-starter-web');
-    else if (name !== 'spring-boot-starter-test' && /^spring-boot-starter-[a-z0-9-]+-test$/.test(name)) {
-      found.set(name, 'spring-boot-starter-test');
-    }
-  }
-  return [...found].map(([from, to]) => `${from} -> ${to}`);
 }
 
 function checkProject(project, java = javaMajorVersion()) {
@@ -234,10 +210,6 @@ function checkProject(project, java = javaMajorVersion()) {
     const support = bootSupport(version);
     if (support === 'too-new') throw initError('SPRING_BOOT_UNSUPPORTED', 'init.error.boot4', version);
     if (support === 'too-old') throw initError('SPRING_BOOT_TOO_OLD', 'init.error.bootOld', version);
-    const boot4Names = boot4OnlyStarters(project.buildFilePath);
-    if (boot4Names.length > 0) {
-      throw initError('BOOT4_DEPENDENCIES', 'init.error.boot4Dependencies', version, boot4Names.join(', '));
-    }
   } else {
     warnings.push(t('init.warn.bootUnknown'));
   }
@@ -305,7 +277,7 @@ async function planAdministrator(project) {
 // relies on Spring Boot's default user (the password Spring Boot logs at the start) would lose it
 // with Contexa: Spring Boot does not create the user once the OAuth2 classes of the starter are on
 // the classpath, and with Contexa's delegating password encoder it would store a generated password
-// that no sign-in can match (F-50). So the user is kept with a password made once and kept outside
+// that no sign-in can match. So the user is kept with a password made once and kept outside
 // the project, like the admin-console password. Applications with users of their own, with OAuth2
 // or SAML of their own, or with spring.security.user.* set are left alone, and so is an application
 // without a chain of its own: in SANDBOX Contexa then puts its isolation chain in place, which lets
@@ -854,7 +826,7 @@ async function executeInit(opts) {
   const models = ollamaModels();
 
   // Only the settings file Contexa wrote is its own: the application's file that got the import
-  // line is recorded as changed too, but it stays the application's (F-51).
+  // line is recorded as changed too, but it stays the application's.
   const ownedPaths = new Set(((existing && existing.files) || [])
     .filter(file => file.cliApplied && file.kind === 'contexa-config')
     .map(file => relative(project.projectDir, path.join(installRoot, file.relativePath))));
@@ -940,4 +912,4 @@ async function executeInit(opts) {
   console.log('');
 }
 
-module.exports = { executeInit, findApplication, checkProject, bootSupport, boot4OnlyStarters, javaMajorVersion };
+module.exports = { executeInit, findApplication, checkProject, bootSupport, javaMajorVersion };

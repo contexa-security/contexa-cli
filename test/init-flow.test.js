@@ -64,14 +64,14 @@ function git(project, args) {
 
 // --- checks before any change ----------------------------------------------------------------
 
-test('Spring Boot 4 project: exit 1, SPRING_BOOT_UNSUPPORTED, no file changed anywhere', async t => {
-  const sandbox = await sandboxFor(t, 'ctxa-flow-boot4-');
-  const project = await createGradleProject(sandbox.root, 'boot4', { bootVersion: '4.0.0' });
+test('Spring Boot 5 project: exit 1, SPRING_BOOT_UNSUPPORTED with the way forward, no file changed anywhere', async t => {
+  const sandbox = await sandboxFor(t, 'ctxa-flow-boot50-');
+  const project = await createGradleProject(sandbox.root, 'boot50', { bootVersion: '5.0.0' });
   const before = await snapshotDirectory(project);
   const result = await init(project, sandbox);
   assert.equal(result.code, 1, result.output);
-  assert.match(result.stderr, /SPRING_BOOT_UNSUPPORTED/);
-  assert.match(result.stderr, /Spring Boot 4\.0\.0/);
+  assert.match(result.stderr, /SPRING_BOOT_UNSUPPORTED This project uses Spring Boot 5\.0\.0\. Contexa does not support Spring Boot 5 and newer yet/);
+  assert.match(result.stderr, /Use Spring Boot 4\.x/);
   assert.doesNotMatch(result.output, /Contexa is set up/);
   assert.deepEqual(await snapshotDirectory(project), before);
   assert.equal(await fs.pathExists(localStatePath(sandbox)), false, 'nothing was prepared on the computer either');
@@ -154,67 +154,6 @@ test('in a terminal the source of Contexa is told, the sample application is off
   assert.ok(after.some(entry => entry.path.startsWith('contexa-demo')), 'the sample is below it');
 });
 
-test('Spring Boot 3.5 build file that still names Spring Boot 4 starters: exit 1, BOOT4_DEPENDENCIES, nothing prepared', async t => {
-  // The plugin version was changed from 4.x back to 3.5.4 and the starter names were left as they were.
-  const sandbox = await sandboxFor(t, 'ctxa-flow-boot4names-');
-  const project = await createGradleProject(sandbox.root, 'boot4names');
-  await fs.outputFile(path.join(project, 'build.gradle'), [
-    'plugins {',
-    "    id 'java'",
-    "    id 'org.springframework.boot' version '3.5.4'",
-    "    id 'io.spring.dependency-management' version '1.1.7'",
-    '}',
-    '',
-    'repositories {',
-    '    mavenCentral()',
-    '}',
-    '',
-    'dependencies {',
-    "    implementation 'org.springframework.boot:spring-boot-starter-webmvc'",
-    "    runtimeOnly 'org.postgresql:postgresql'",
-    "    testImplementation 'org.springframework.boot:spring-boot-starter-webmvc-test'",
-    '}',
-    '',
-  ].join('\n'));
-  const before = await snapshotDirectory(project);
-  const result = await init(project, sandbox);
-  assert.equal(result.code, 1, result.output);
-  assert.match(result.stderr, /BOOT4_DEPENDENCIES/);
-  assert.match(result.stderr, /spring-boot-starter-webmvc -> spring-boot-starter-web/);
-  assert.match(result.stderr, /spring-boot-starter-webmvc-test -> spring-boot-starter-test/);
-  assert.doesNotMatch(result.output, /Contexa is set up|Local services are running/);
-  assert.deepEqual(await snapshotDirectory(project), before);
-  assert.equal(await fs.pathExists(localStatePath(sandbox)), false, 'nothing was prepared on the computer either');
-});
-
-test('boot4OnlyStarters: names Spring Boot 4 starters in Gradle and Maven build files, not the ones of 3.5', async t => {
-  const { boot4OnlyStarters } = require('../src/core/init-application');
-  const sandbox = await sandboxFor(t, 'ctxa-flow-boot4scan-');
-  const gradle = path.join(sandbox.root, 'a.gradle');
-  await fs.outputFile(gradle, [
-    "implementation 'org.springframework.boot:spring-boot-starter-web'",
-    "implementation 'org.springframework.boot:spring-boot-starter-security'",
-    "testImplementation 'org.springframework.boot:spring-boot-starter-test'",
-    "implementation 'org.springframework.boot:spring-boot-starter-webmvc'",
-    "testImplementation 'org.springframework.boot:spring-boot-starter-security-test'",
-    "testImplementation 'org.springframework.boot:spring-boot-starter-webmvc-test'",
-  ].join('\n'));
-  assert.deepEqual(boot4OnlyStarters(gradle), [
-    'spring-boot-starter-webmvc -> spring-boot-starter-web',
-    'spring-boot-starter-security-test -> spring-boot-starter-test',
-    'spring-boot-starter-webmvc-test -> spring-boot-starter-test',
-  ]);
-  const maven = path.join(sandbox.root, 'pom.xml');
-  await fs.outputFile(maven, '<dependencies><dependency><groupId>org.springframework.boot</groupId>'
-    + '<artifactId>spring-boot-starter-webmvc</artifactId></dependency>'
-    + '<dependency><artifactId>spring-boot-starter-web</artifactId></dependency></dependencies>');
-  assert.deepEqual(boot4OnlyStarters(maven), ['spring-boot-starter-webmvc -> spring-boot-starter-web']);
-  const clean = path.join(sandbox.root, 'clean.gradle');
-  await fs.outputFile(clean, "implementation 'org.springframework.boot:spring-boot-starter-web'\n");
-  assert.deepEqual(boot4OnlyStarters(clean), []);
-  assert.deepEqual(boot4OnlyStarters(path.join(sandbox.root, 'missing.gradle')), []);
-});
-
 test('Spring Boot 2 project: exit 1, SPRING_BOOT_TOO_OLD, no file changed', async t => {
   const sandbox = await sandboxFor(t, 'ctxa-flow-boot2-');
   const project = await createGradleProject(sandbox.root, 'boot2', { bootVersion: '2.7.18' });
@@ -225,14 +164,14 @@ test('Spring Boot 2 project: exit 1, SPRING_BOOT_TOO_OLD, no file changed', asyn
   assert.deepEqual(await snapshotDirectory(project), before);
 });
 
-test('Spring Boot 3.4 project: exit 1, SPRING_BOOT_TOO_OLD with the way forward, no file changed (F-52)', async t => {
-  const sandbox = await sandboxFor(t, 'ctxa-flow-boot34-');
-  const project = await createGradleProject(sandbox.root, 'boot34', { bootVersion: '3.4.13' });
+test('Spring Boot 3.5 project: exit 1, SPRING_BOOT_TOO_OLD with the way forward, no file changed', async t => {
+  const sandbox = await sandboxFor(t, 'ctxa-flow-boot35-');
+  const project = await createGradleProject(sandbox.root, 'boot35', { bootVersion: '3.5.16' });
   const before = await snapshotDirectory(project);
   const result = await init(project, sandbox);
   assert.equal(result.code, 1, result.output);
-  assert.match(result.stderr, /SPRING_BOOT_TOO_OLD This project uses Spring Boot 3\.4\.13\. Contexa needs Spring Boot 3\.5\.x/);
-  assert.match(result.stderr, /Change the Spring Boot version in the build file to 3\.5\.x/);
+  assert.match(result.stderr, /SPRING_BOOT_TOO_OLD This project uses Spring Boot 3\.5\.16\. Contexa needs Spring Boot 4\.x/);
+  assert.match(result.stderr, /Upgrade the Spring Boot version in the build file to a 4\.x version/);
   assert.deepEqual(await snapshotDirectory(project), before);
   assert.equal(await fs.pathExists(localStatePath(sandbox)), false, 'no local services prepared');
 });
@@ -263,10 +202,10 @@ test('a build file that is not Spring Boot, and an ambiguous multi-module build,
 
   const multi = path.join(sandbox.root, 'multi');
   await fs.outputFile(path.join(multi, 'settings.gradle'), "rootProject.name = 'multi'\ninclude 'a', 'b'\n");
-  await fs.outputFile(path.join(multi, 'build.gradle'), "plugins { id 'org.springframework.boot' version '3.5.4' apply false }\n");
+  await fs.outputFile(path.join(multi, 'build.gradle'), "plugins { id 'org.springframework.boot' version '4.2.0' apply false }\n");
   for (const name of ['a', 'b']) {
     await fs.outputFile(path.join(multi, name, 'build.gradle'),
-      "plugins { id 'org.springframework.boot' }\ndependencies { implementation 'org.springframework.boot:spring-boot-starter-web' }\n");
+      "plugins { id 'org.springframework.boot' }\ndependencies { implementation 'org.springframework.boot:spring-boot-starter-webmvc' }\n");
     // an application: a class of its own that starts one
     await fs.outputFile(path.join(multi, name, 'src', 'main', 'java', name, `App${name}.java`),
       `package ${name};\n@SpringBootApplication\npublic class App${name} {}\n`);
@@ -306,7 +245,7 @@ test('init then reset: the project is byte-for-byte the original and no trace is
   const build = await fs.readFile(path.join(project, 'build.gradle'), 'utf8');
   assert.equal(starterCount(build), 1);
   assert.ok(build.includes(`ai.ctxa:spring-boot-starter-contexa:${releaseManifest.starter.version}`));
-  assert.match(build, /spring-ai-bom:1\.1\.8/);
+  assert.match(build, /spring-ai-bom:2\.1\.0/);
   assert.match(build, /spring-ai-starter-model-ollama/);
   // Without --mode the CLI always installs SANDBOX, also for an application without a security chain of its own.
   const main = await fs.readFile(path.join(project, MAIN_CLASS), 'utf8');
@@ -418,11 +357,11 @@ test('an empty folder gets the sample application, which is then set up', async 
   await fs.ensureDir(empty);
   const result = await init(empty, sandbox);
   assert.equal(result.code, 0, result.output);
-  assert.match(result.stdout, /Found empty \(Maven, Spring Boot 3\.5\.16\)/);
+  assert.match(result.stdout, /Found empty \(Maven, Spring Boot 4\.2\.0\)/);
   const pom = await fs.readFile(path.join(empty, 'pom.xml'), 'utf8');
-  assert.match(pom, /<version>3\.5\.16<\/version>/);
+  assert.match(pom, /<version>4\.2\.0<\/version>/);
   assert.match(pom, /<artifactId>spring-boot-starter-contexa<\/artifactId>/);
-  assert.match(pom, /<artifactId>spring-ai-bom<\/artifactId>\s*<version>1\.1\.8<\/version>/);
+  assert.match(pom, /<artifactId>spring-ai-bom<\/artifactId>\s*<version>2\.1\.0<\/version>/);
   const main = await fs.readFile(path.join(empty, 'src/main/java/com/example/empty/EmptyApplication.java'), 'utf8');
   // The sample is Contexa's own trial application with no sign-in of its own: without an option it gets FULL, so
   // Contexa's sign-in gives it users to decide on.
@@ -546,7 +485,7 @@ test('an application with its own SecurityFilterChain gets SANDBOX: bare annotat
   assert.match(result.stdout, /contexa init --mode full/);
   assert.match(result.stdout, /Signing in at \/contexa\/admin takes the password and then a code by mail or a passkey/);
   assert.doesNotMatch(result.stdout, /HOST_OWNED|CONTEXA_OWNED|--ownership/);
-  // F-50: Spring Boot's default user stays (the starter's OAuth2 classes and Contexa's password
+  // Spring Boot's default user stays (the starter's OAuth2 classes and Contexa's password
   // encoder would leave the application without it), with a password kept outside the project.
   assert.deepEqual(readConfig(project).spring.security, { user: { name: 'user' } });
   assert.equal(readConfig(project).spring.config.import, 'optional:file:${user.home}/.contexa/credentials.properties');
@@ -660,7 +599,7 @@ test('the application keeps its own config/application.yml: settings go to appli
   assert.equal(documents[0].app.feature, 'on');
   assert.equal(documents[1].spring.config.import, 'optional:classpath:application-contexa.yml');
 
-  // F-51: running init again leaves the application's own file (and everything else) as it is.
+  // Running init again leaves the application's own file (and everything else) as it is.
   const installed = await snapshotDirectory(project, { exclude: ['contexa'] });
   const userConfigInstalled = await fs.readFile(userConfig);
   const again = await init(project, sandbox);
@@ -770,10 +709,12 @@ test('the closing hint shows cd relative below the current folder, absolute else
 
 // --- Java 17 on a computer whose text encoding is not UTF-8 ------------------------------------
 
-test('bootSupport: Contexa 0.1.x starts on Spring Boot 3.5.x only', () => {
+test('bootSupport: Contexa 0.3.x starts on every Spring Boot 4.x line', () => {
   const { bootSupport } = require('../src/core/init-application');
-  assert.deepEqual(['2.7.18', '3.3.13', '3.4.13', '3.5.0', '3.5.16', '4.0.0', null].map(bootSupport),
-    ['too-old', 'too-old', 'too-old', 'supported', 'supported', 'too-new', 'unknown']);
+  assert.deepEqual(['2.7.18', '3.4.13', '3.5.16', '4.0.0', '4.0.10', '4.1.0', '4.1.3', '4.2.0', '4.3.0', '4.10.1', '5.0.0', null,
+    'abc'].map(bootSupport),
+  ['too-old', 'too-old', 'too-old', 'supported', 'supported', 'supported', 'supported', 'supported', 'supported', 'supported',
+    'too-new', 'unknown', 'unknown']);
 });
 
 // --- doctor ------------------------------------------------------------------------------------
@@ -794,7 +735,7 @@ test('doctor lists every check on an installed project (an unreachable database 
   });
   assert.match(result.stdout, new RegExp(`Contexa doctor \\(CLI ${releaseManifest.cliVersion.replace(/\./g, '\\.')}\\)`));
   assert.match(result.stdout, /v Project: doctor-app \(Gradle\)/);
-  assert.match(result.stdout, /v Spring Boot: 3\.5\.4/);
+  assert.match(result.stdout, /v Spring Boot: 4\.2\.0/);
   assert.match(result.stdout, /v Java: 17/);
   assert.match(result.stdout, new RegExp(`v Contexa starter: spring-boot-starter-contexa:${releaseManifest.starter.version.replace(/\./g, '\\.')}`));
   assert.match(result.stdout, /v @EnableAISecurity: present/);
@@ -817,8 +758,8 @@ test('doctor lists every check on an installed project (an unreachable database 
   const partial = await createGradleProject(sandbox.root, 'starter-only');
   const partialBuild = path.join(partial, 'build.gradle');
   await fs.writeFile(partialBuild, (await fs.readFile(partialBuild, 'utf8')).replace(
-    "    implementation 'org.springframework.boot:spring-boot-starter-web'",
-    `    implementation 'org.springframework.boot:spring-boot-starter-web'\n    implementation 'ai.ctxa:spring-boot-starter-contexa:${releaseManifest.starter.version}'`));
+    "    implementation 'org.springframework.boot:spring-boot-starter-webmvc'",
+    `    implementation 'org.springframework.boot:spring-boot-starter-webmvc'\n    implementation 'ai.ctxa:spring-boot-starter-contexa:${releaseManifest.starter.version}'`));
   const missing = await runCli(['doctor', '--dir', partial], {
     env: cliEnv(sandbox, { PATH: pathWithoutDocker(env), CONTEXA_OLLAMA_BASE_URL: 'http://127.0.0.1:9' }),
   });
@@ -911,8 +852,8 @@ test('FULL in an existing application: an admin-console password kept outside th
   assert.doesNotMatch(owned.stdout, /admin-console|Admin console/);
   assert.equal((readConfig(own).spring || {}).config, undefined);
 
-  // The application keeps its own sign-in (SANDBOX): the console still signs in Contexa's administrator (ownership
-  // design S-3, 2026-11-03), the same account and password as under FULL.
+  // The application keeps its own sign-in (SANDBOX): the console still signs in Contexa's administrator, the same
+  // account and password as under FULL.
   const secured = await createGradleProject(sandbox.root, 'secured-app', { security: true });
   const sandboxed = await init(secured, sandbox);
   assert.equal(sandboxed.code, 0, sandboxed.output);
@@ -957,7 +898,7 @@ test('Spring Boot default user is left alone when the application has users, OAu
   }
 });
 
-test('a project reached through a symbolic link and through its real path is one project (F-53)', async t => {
+test('a project reached through a symbolic link and through its real path is one project', async t => {
   const sandbox = await sandboxFor(t, 'ctxa-flow-link-');
   const project = await createGradleProject(sandbox.root, 'linked-app');
   const link = path.join(sandbox.root, 'linked-app-link');

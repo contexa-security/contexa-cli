@@ -119,7 +119,7 @@ function awaitClose(child) {
   });
 }
 
-test('Phase 3 reset recovers after termination at every durable file stage', { timeout: 180000 }, async t => {
+test('Reset recovers after termination at every durable file stage', { timeout: 180000 }, async t => {
   for (const stage of ['config-removed', 'build-restored', 'manifest-empty']) {
     await t.test(stage, async () => {
       const sandbox = await createSandbox(`ctxa-phase3-kill-${stage}-`);
@@ -150,7 +150,7 @@ test('Phase 3 reset recovers after termination at every durable file stage', { t
   }
 });
 
-test('Phase 3 a reset retried after termination also removes the config folder init created', { timeout: 60000 }, async t => {
+test('A reset retried after termination also removes the config folder init created', { timeout: 60000 }, async t => {
   const sandbox = await sandboxFor(t, 'ctxa-phase3-kill-folder-');
   const project = await createGradleProject(sandbox.root, 'kill-folder');
   const signalPath = path.join(sandbox.root, 'config-removed.signal');
@@ -167,7 +167,7 @@ test('Phase 3 a reset retried after termination also removes the config folder i
   assert.deepEqual(await snapshotDirectory(project), before);
 });
 
-test('Phase 3 same-project ten-way reset rejects a live operation and retry succeeds', async t => {
+test('Same-project ten-way reset rejects a live operation and retry succeeds', async t => {
   const sandbox = await sandboxFor(t, 'ctxa-phase3-lock-');
   const project = await createGradleProject(sandbox.root, 'same-reset');
   assertSuccess(await runInit(project, sandbox), 'init');
@@ -187,7 +187,7 @@ test('Phase 3 same-project ten-way reset rejects a live operation and retry succ
   assert.equal(starterCount(await fs.readFile(path.join(project, 'build.gradle'), 'utf8')), 0);
 });
 
-test('Phase 3 reset remains a stable no-op across 100 sequential runs', { timeout: 600000 }, async t => {
+test('Reset remains a stable no-op across 100 sequential runs', { timeout: 600000 }, async t => {
   const sandbox = await sandboxFor(t, 'ctxa-phase3-repeat-');
   const project = await createGradleProject(sandbox.root, 'repeat-reset');
   const before = await snapshotDirectory(project);
@@ -201,7 +201,7 @@ test('Phase 3 reset remains a stable no-op across 100 sequential runs', { timeou
   assert.deepEqual((await fs.readJson(localStatePath(sandbox))).projects, {});
 });
 
-test('Phase 3 reset restores every project shape byte-for-byte', { timeout: 180000 }, async t => {
+test('Reset restores every project shape byte-for-byte', { timeout: 180000 }, async t => {
   const sandbox = await sandboxFor(t, 'ctxa-phase3-shapes-');
   const shapes = [
     { id: 'plain' },
@@ -234,14 +234,14 @@ test('Phase 3 reset restores every project shape byte-for-byte', { timeout: 1800
     // The sample was created before the installation; reset undoes the installation only.
     const pom = await fs.readFile(path.join(sample, 'pom.xml'), 'utf8');
     assert.doesNotMatch(pom, /spring-boot-starter-contexa|spring-ai-bom/);
-    assert.match(pom, /spring-boot-starter-web/);
+    assert.match(pom, /<artifactId>spring-boot-starter-webmvc<\/artifactId>/);
     assert.equal(await fs.pathExists(path.join(sample, 'contexa')), false);
     assert.equal(await fs.pathExists(path.join(sample, 'src', 'main', 'resources', 'config')), false);
   });
   assert.deepEqual((await fs.readJson(localStatePath(sandbox))).projects, {});
 });
 
-test('Phase 3 reset of a 0.1.x installation with an unverifiable Docker stack keeps the stack and restores the project', async t => {
+test('Reset of a 0.1.x installation with an unverifiable Docker stack keeps the stack and restores the project', async t => {
   const sandbox = await sandboxFor(t, 'ctxa-phase3-legacy-');
   const project = await createGradleProject(sandbox.root, 'legacy');
   const build = path.join(project, 'build.gradle');
@@ -276,7 +276,7 @@ test('Phase 3 reset of a 0.1.x installation with an unverifiable Docker stack ke
   assert.equal(await fs.pathExists(manifestPath(project)), false);
 });
 
-test('Phase 3 reset does not stop a running application', async t => {
+test('Reset does not stop a running application', async t => {
   const sandbox = await sandboxFor(t, 'ctxa-phase3-running-');
   const project = await createGradleProject(sandbox.root, 'running-app');
   const server = http.createServer((request, response) => response.end('running'));

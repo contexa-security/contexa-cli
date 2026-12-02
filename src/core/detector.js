@@ -224,7 +224,7 @@ const HOST_DATABASE_ARTIFACTS = [
 
 // Spring Boot does not create its default user (the password it logs at the start) when OAuth2 or
 // SAML classes are on the classpath. An application whose build brings them had no default user
-// before Contexa either (F-50).
+// before Contexa either.
 const HOST_SECURITY_ALTERNATIVE_ARTIFACTS = [
   ['org.springframework.boot', /^spring-boot-starter-oauth2-(?:client|resource-server|authorization-server)$/],
   ['org.springframework.security', /^spring-security-(?:oauth2-[\w-]+|saml2-[\w-]+)$/],
@@ -241,9 +241,9 @@ async function detectHostSecurityAlternative(result) {
 
 // A database can also reach the application from where this build file and the local config
 // files do not show it: a config server (Spring Cloud Config) or another module of the same
-// build that brings a database starter (seumstone-poc finding D-13: a service of a Spring Cloud
-// build whose MyBatis came through a shared module and whose DataSource came from the config
-// server was told it had none, and Contexa's database became the application's).
+// build that brings a database starter. Otherwise a service of a Spring Cloud build whose
+// MyBatis comes through a shared module and whose DataSource comes from the config server would
+// be told it has none, and Contexa's database would become the application's.
 const HOST_CONFIG_SERVER_ARTIFACTS = [
   ['org.springframework.cloud', /^spring-cloud-(?:starter-config|config-client)$/],
 ];
@@ -615,7 +615,7 @@ async function inventoryApplicationSources(result, projectDir) {
         result.hasHostSecurityFilterChain = true;
       }
       // Users or another way to sign in of the application's own; then Spring Boot's default user
-      // plays no part (F-50).
+      // plays no part.
       if (/\b(?:UserDetailsService|UserDetailsManager|AuthenticationProvider|AuthenticationManager|AuthenticationManagerResolver|oauth2Login|oauth2ResourceServer|saml2Login|ldapAuthentication|jdbcAuthentication|inMemoryAuthentication)\b/.test(code)) {
         result.hostDefinesUsers = true;
       }

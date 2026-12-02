@@ -33,7 +33,7 @@ function failureHint(output) {
   if (/Port \d+ was already in use|Address already in use/.test(output)) return 'run.hint.port';
   if (/contexa\.datasource\.url must be configured/.test(output)) return 'run.hint.datasource';
   if (/Connection to 127\.0\.0\.1:\d+ refused|Connection refused/.test(output)) return 'run.hint.database';
-  if (/Spring Boot 4\.x is not supported/.test(output)) return 'run.hint.boot4';
+  if (/Contexa runs on Spring Boot 4\.x/.test(output)) return 'run.hint.boot4';
   if (/API key must be set|api-key/i.test(output) && /openai|anthropic/i.test(output)) return 'run.hint.apiKey';
   if (/Could not (?:find|resolve) ai\.ctxa/.test(output)) return 'run.hint.starter';
   return 'run.hint.doctor';

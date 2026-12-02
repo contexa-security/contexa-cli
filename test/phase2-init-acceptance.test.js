@@ -111,7 +111,7 @@ function awaitClose(child) {
   });
 }
 
-test('Phase 2 no-op init refreshes release provenance without changing customer files', async t => {
+test('No-op init refreshes release provenance without changing customer files', async t => {
   const sandbox = await sandboxFor(t, 'ctxa-phase2-provenance-');
   const project = await createGradleProject(sandbox.root, 'provenance-refresh');
   const initial = await runInit(project, sandbox);
@@ -138,7 +138,7 @@ test('Phase 2 no-op init refreshes release provenance without changing customer 
   assert.equal(refreshed.metadata.starterVersion, releaseManifest.starter.version);
 });
 
-test('Phase 2 malformed Gradle build fails without customer-file mutation', async t => {
+test('Malformed Gradle build fails without customer-file mutation', async t => {
   const sandbox = await sandboxFor(t, 'ctxa-phase2-malformed-');
   const project = await createGradleProject(sandbox.root, 'malformed-build');
   const buildPath = path.join(project, 'build.gradle');
@@ -153,7 +153,7 @@ test('Phase 2 malformed Gradle build fails without customer-file mutation', asyn
   assert.equal(await fs.pathExists(installLockPath(project)), false);
 });
 
-test('Phase 2 lock rejects a live owner and recovers a stale owner', async () => {
+test('Lock rejects a live owner and recovers a stale owner', async () => {
   const project = await fs.mkdtemp(path.join(os.tmpdir(), 'ctxa-phase2-lock-'));
   try {
     const normal = await acquireInstallLock(project, INSTALL_MODES.NORMAL);
@@ -177,7 +177,7 @@ test('Phase 2 lock rejects a live owner and recovers a stale owner', async () =>
   }
 });
 
-test('Phase 2 init is rejected ten times while another process holds the lock, then retry succeeds', async t => {
+test('Init is rejected ten times while another process holds the lock, then retry succeeds', async t => {
   const sandbox = await sandboxFor(t, 'ctxa-phase2-same-');
   const project = await createGradleProject(sandbox.root, 'same-project');
   const before = await snapshotDirectory(project);
@@ -200,7 +200,7 @@ test('Phase 2 init is rejected ten times while another process holds the lock, t
   assert.equal(await fs.pathExists(installLockPath(project)), false);
 });
 
-test('Phase 2 a rejected init leaves the running owner\'s lock in place', async t => {
+test('A rejected init leaves the running owner\'s lock in place', async t => {
   const sandbox = await sandboxFor(t, 'ctxa-phase2-lock-kept-');
   const project = await createGradleProject(sandbox.root, 'lock-kept');
   const held = await acquireInstallLock(project, INSTALL_MODES.NORMAL, 'test');
@@ -215,7 +215,7 @@ test('Phase 2 a rejected init leaves the running owner\'s lock in place', async 
   }
 });
 
-test('Phase 2 actual init process recovers after termination at every durable state', { timeout: 180000 }, async t => {
+test('Actual init process recovers after termination at every durable state', { timeout: 180000 }, async t => {
   for (const state of ['PREPARED', 'APPLIED', 'COMMITTED']) {
     await t.test(state, async () => {
       const sandbox = await createSandbox(`ctxa-phase2-kill-${state.toLowerCase()}-`);
@@ -252,7 +252,7 @@ test('Phase 2 actual init process recovers after termination at every durable st
   }
 });
 
-test('Phase 2 twenty different projects initialize concurrently without cross-project damage', { timeout: 180000 }, async () => {
+test('Twenty different projects initialize concurrently without cross-project damage', { timeout: 180000 }, async () => {
   const parent = await fs.mkdtemp(path.join(os.tmpdir(), 'ctxa-phase2-many-'));
   try {
     // One computer-wide state per project; the shared state file is tested on its own below.
@@ -275,7 +275,7 @@ test('Phase 2 twenty different projects initialize concurrently without cross-pr
   }
 });
 
-test('Phase 2 concurrent inits on one computer all succeed and are all registered', { timeout: 180000 }, async t => {
+test('Concurrent inits on one computer all succeed and are all registered', { timeout: 180000 }, async t => {
   const sandbox = await sandboxFor(t, 'ctxa-phase2-shared-');
   const projects = await Promise.all(Array.from({ length: 20 }, (_, index) =>
     createGradleProject(sandbox.root, `shared-${index}`)));
@@ -286,7 +286,7 @@ test('Phase 2 concurrent inits on one computer all succeed and are all registere
   assert.equal(Object.keys(state.projects).length, projects.length);
 });
 
-test('Phase 2 init remains idempotent for 100 sequential runs', { timeout: 600000 }, async t => {
+test('Init remains idempotent for 100 sequential runs', { timeout: 600000 }, async t => {
   const sandbox = await sandboxFor(t, 'ctxa-phase2-repeat-');
   const project = await createGradleProject(sandbox.root, 'repeat-project');
   const first = await runInit(project, sandbox);
@@ -311,7 +311,7 @@ test('Phase 2 init remains idempotent for 100 sequential runs', { timeout: 60000
   assert.equal(Object.keys(state.projects).length, 1);
 });
 
-test('Phase 2 init and reset support spaces, Korean, and a long project path', async t => {
+test('Init and reset support spaces, Korean, and a long project path', async t => {
   const sandbox = await sandboxFor(t, 'ctxa-phase2-path-');
   const project = await createGradleProject(sandbox.root, `공백 한글 ${'long-segment-'.repeat(8)}`,
     { projectName: 'path-test' });
@@ -328,7 +328,7 @@ test('Phase 2 init and reset support spaces, Korean, and a long project path', a
   assert.deepEqual(await snapshotDirectory(project), before);
 });
 
-test('Phase 2 host database profiles stay untouched across five init repetitions', { timeout: 180000 }, async t => {
+test('Host database profiles stay untouched across five init repetitions', { timeout: 180000 }, async t => {
   const sandbox = await sandboxFor(t, 'ctxa-phase2-profiles-');
   const profiles = [
     {

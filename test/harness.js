@@ -156,7 +156,7 @@ const SECURITY_CONFIG = [
 
 // A Gradle Spring Boot application like the ones users run `contexa init` in.
 async function createGradleProject(parent, name, options = {}) {
-  const bootVersion = options.bootVersion || '3.5.4';
+  const bootVersion = options.bootVersion || '4.2.0';
   const project = path.join(parent, name);
   const files = {
     'settings.gradle': `rootProject.name = '${options.projectName || name.replace(/[^a-zA-Z0-9-]/g, '-')}'\n`,
@@ -172,7 +172,7 @@ async function createGradleProject(parent, name, options = {}) {
       '}',
       '',
       'dependencies {',
-      "    implementation 'org.springframework.boot:spring-boot-starter-web'",
+      "    implementation 'org.springframework.boot:spring-boot-starter-webmvc'",
       ...(options.security ? ["    implementation 'org.springframework.boot:spring-boot-starter-security'"] : []),
       "    testImplementation 'org.springframework.boot:spring-boot-starter-test'",
       '}',

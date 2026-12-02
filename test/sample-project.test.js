@@ -14,6 +14,7 @@ const {
 } = require('../src/core/sample-project');
 const { MVNW, MVNW_CMD, WRAPPER_PROPERTIES } = require('../src/templates/maven-wrapper');
 const { detectSpringProject } = require('../src/core/detector');
+const { bootSupport } = require('../src/core/init-application');
 const releaseManifest = require('../release-manifest.json');
 const en = require('../src/i18n/en.json');
 
@@ -48,7 +49,7 @@ test('sampleTarget: an empty (or hidden-only, or missing) folder is used as is, 
   } finally { await fs.remove(dir); }
 });
 
-test('createSampleProject writes a Spring Boot 3.5 Maven application with the script-only wrapper', async () => {
+test('createSampleProject writes a Spring Boot 4.2 Maven application with the script-only wrapper', async () => {
   const dir = await tempDir();
   try {
     const target = path.join(dir, 'Shop');
@@ -56,12 +57,13 @@ test('createSampleProject writes a Spring Boot 3.5 Maven application with the sc
     assert.deepEqual(result, { projectDir: target, name: 'shop' });
 
     assert.equal(SAMPLE_SPRING_BOOT_VERSION, releaseManifest.dependencyVersions.sampleSpringBoot);
-    assert.equal(SAMPLE_SPRING_BOOT_VERSION, '3.5.16');
+    assert.equal(SAMPLE_SPRING_BOOT_VERSION, '4.2.0');
     const pom = await fs.readFile(path.join(target, 'pom.xml'), 'utf8');
-    assert.match(pom, /<parent>\s*<groupId>org\.springframework\.boot<\/groupId>\s*<artifactId>spring-boot-starter-parent<\/artifactId>\s*<version>3\.5\.16<\/version>/);
+    assert.match(pom, /<parent>\s*<groupId>org\.springframework\.boot<\/groupId>\s*<artifactId>spring-boot-starter-parent<\/artifactId>\s*<version>4\.2\.0<\/version>/);
     assert.match(pom, /<artifactId>shop<\/artifactId>/);
     assert.match(pom, /<java\.version>17<\/java\.version>/);
-    assert.match(pom, /<artifactId>spring-boot-starter-web<\/artifactId>/);
+    assert.match(pom, /<artifactId>spring-boot-starter-webmvc<\/artifactId>/);
+    assert.doesNotMatch(pom, /<artifactId>spring-boot-starter-web<\/artifactId>/, 'not the name Spring Boot 4 deprecated');
     assert.match(pom, /<artifactId>spring-boot-maven-plugin<\/artifactId>/);
 
     const properties = await fs.readFile(path.join(target, 'src/main/resources/application.properties'), 'utf8');
@@ -89,7 +91,7 @@ test('createSampleProject writes a Spring Boot 3.5 Maven application with the sc
   } finally { await fs.remove(dir); }
 });
 
-test('the sample is what init expects: Spring Boot 3.5, one main class, no database of its own', async () => {
+test('the sample is what init expects: Spring Boot 4.2, one main class, no database of its own', async () => {
   const dir = await tempDir();
   try {
     const target = path.join(dir, 'contexa-demo');
@@ -100,6 +102,7 @@ test('the sample is what init expects: Spring Boot 3.5, one main class, no datab
     assert.equal(project.buildTool, 'maven');
     assert.equal(project.projectName, 'demo');
     assert.equal(project.springBootVersion, SAMPLE_SPRING_BOOT_VERSION);
+    assert.equal(bootSupport(project.springBootVersion), 'supported', 'init does not refuse its own sample');
     assert.deepEqual(project.mainApplicationCandidates.map(file => path.relative(target, file).split(path.sep).join('/')),
       ['src/main/java/com/example/demo/DemoApplication.java']);
     assert.equal(project.hasHostSecurityFilterChain, false);

@@ -140,7 +140,7 @@ async function withStateLock(work) {
 
 // One key per project folder, however it was reached: through --dir, from inside the folder, or
 // through a symbolic link (macOS keeps temporary folders behind /var -> /private/var). Without the
-// real path, the same project could get a second database (F-53).
+// real path, the same project could get a second database.
 function canonicalProjectKey(projectDir) {
   let resolved = path.resolve(projectDir);
   try {

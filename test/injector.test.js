@@ -475,22 +475,22 @@ test('injectSpringAiDeps: customer dependencies are kept exactly once', async ()
 });
 
 test('injectSpringAiDeps: the Spring AI BOM version is the release-manifest value (Gradle and Maven)', async () => {
-  assert.equal(releaseManifest.dependencyVersions.springAiBom, '1.1.8');
+  assert.equal(releaseManifest.dependencyVersions.springAiBom, '2.1.0');
   await withoutVersionOverrides(async () => {
-    assert.equal(resolveDependencyVersions().springAiBom, '1.1.8');
+    assert.equal(resolveDependencyVersions().springAiBom, '2.1.0');
     const dir = await tempDir();
     try {
       const gradlePath = path.join(dir, 'build.gradle');
       await fs.writeFile(gradlePath, 'dependencies {\n    implementation \'org.springframework.boot:spring-boot-starter-web\'\n}\n');
       assert.equal(await injectSpringAiDeps(gradlePath, ['ollama']), true);
       assert.match(await fs.readFile(gradlePath, 'utf8'),
-        /implementation platform\('org\.springframework\.ai:spring-ai-bom:1\.1\.8'\)/);
+        /implementation platform\('org\.springframework\.ai:spring-ai-bom:2\.1\.0'\)/);
 
       const ktsPath = path.join(dir, 'build.gradle.kts');
       await fs.writeFile(ktsPath, 'dependencies {\n    implementation("org.springframework.boot:spring-boot-starter-web")\n}\n');
       await injectSpringAiDeps(ktsPath, ['ollama']);
       assert.match(await fs.readFile(ktsPath, 'utf8'),
-        /implementation\(platform\("org\.springframework\.ai:spring-ai-bom:1\.1\.8"\)\)/);
+        /implementation\(platform\("org\.springframework\.ai:spring-ai-bom:2\.1\.0"\)\)/);
 
       const pomPath = path.join(dir, 'pom.xml');
       await fs.writeFile(pomPath, '<project>\n    <dependencies>\n        <dependency>\n            <groupId>org.springframework.boot</groupId>\n            <artifactId>spring-boot-starter-web</artifactId>\n        </dependency>\n    </dependencies>\n</project>\n');
@@ -498,7 +498,7 @@ test('injectSpringAiDeps: the Spring AI BOM version is the release-manifest valu
       const pom = await fs.readFile(pomPath, 'utf8');
       const management = pom.match(/<dependencyManagement>[\s\S]*<\/dependencyManagement>/);
       assert.ok(management, 'BOM goes into dependencyManagement');
-      assert.match(management[0], /<artifactId>spring-ai-bom<\/artifactId>\s*<version>1\.1\.8<\/version>\s*<type>pom<\/type>\s*<scope>import<\/scope>/);
+      assert.match(management[0], /<artifactId>spring-ai-bom<\/artifactId>\s*<version>2\.1\.0<\/version>\s*<type>pom<\/type>\s*<scope>import<\/scope>/);
     } finally { await fs.remove(dir); }
   });
 });

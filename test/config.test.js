@@ -84,16 +84,19 @@ test('openai: OpenAI chat and embeddings, api-key placeholder and the credential
 // the model in a file the application can read.
 test('openai: the embedding model is named in the settings', () => {
   const settings = settingsFor({ provider: 'openai', ollamaBaseUrl: null });
-  assert.equal(settings.spring.ai.openai.embedding.options.model, 'text-embedding-3-small');
+  assert.equal(settings.spring.ai.openai.embedding.model, 'text-embedding-3-small');
+  assert.equal(settings.spring.ai.openai.embedding.options, undefined);
 });
 
 test('openai: an embedding model the application already chose is left to it', () => {
-  const settings = settingsFor({
-    provider: 'openai',
-    ollamaBaseUrl: null,
-    hostConfigKeys: new Set(['spring.ai.openai.embedding.options.model']),
-  });
-  assert.equal(settings.spring.ai.openai.embedding, undefined);
+  for (const chosen of ['spring.ai.openai.embedding.model', 'spring.ai.openai.embedding.options.model']) {
+    const settings = settingsFor({
+      provider: 'openai',
+      ollamaBaseUrl: null,
+      hostConfigKeys: new Set([chosen]),
+    });
+    assert.equal(settings.spring.ai.openai.embedding, undefined, chosen);
+  }
 });
 
 test('ollama: no OpenAI embedding setting', () => {
@@ -141,7 +144,7 @@ test('contexa-owned-application is the opposite of hostOwnsDatabase', () => {
   assert.equal(settingsFor({ hostOwnsDatabase: true }).contexa.datasource.isolation['contexa-owned-application'], false);
 });
 
-// seumstone-poc D-13: when the files cannot tell whether the application has a database of its
+// When the files cannot tell whether the application has a database of its
 // own, the setting is left out, so Contexa keeps the application's DataSource the application's.
 test('contexa-owned-application is left out when the host database is unknown', () => {
   const datasource = settingsFor({ hostOwnsDatabase: null }).contexa.datasource;
