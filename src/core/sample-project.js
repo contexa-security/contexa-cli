@@ -1,10 +1,9 @@
 'use strict';
 
-// A small Spring Boot 4.2 application to try Contexa with, created when `contexa init` runs in a
-// folder without a Spring Boot project. It is on the Spring Boot version Contexa is built with,
+// A small Spring Boot 4 application to try Contexa with, created when `contexa init` runs in a
+// folder without a Spring Boot project. Its Spring Boot version is the one in the release manifest,
 // which a project generator need not offer, so this is the shortest way to a working first run.
-// The web starter has its Spring Boot 4 name (spring-boot-starter-webmvc; the 3.x name
-// spring-boot-starter-web still resolves in 4.2 but is deprecated in favor of it).
+// The web starter has its Spring Boot 4 name (spring-boot-starter-webmvc).
 //
 // Maven with the script-only wrapper: nothing but Java 17+ has to be installed.
 

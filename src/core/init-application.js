@@ -190,10 +190,8 @@ function javaMajorVersion() {
   return major === 1 ? Number(match[2]) : major;
 }
 
-// Spring Boot versions Contexa 0.3.x starts on: every 4.x line. The application's Spring Boot dependency management
+// Spring Boot versions Contexa starts on: every 4.x line. The application's Spring Boot dependency management
 // decides the Spring Framework, Spring Security and Spring Data versions, and Contexa uses only what every 4.x line has.
-// Spring Boot 3 and older are not supported, and Spring Boot 5 is not supported yet. Contexa refuses the same versions
-// when it starts.
 function bootSupport(version) {
   const match = String(version || '').match(/^(\d+)\.\d+/);
   if (!match) return 'unknown';

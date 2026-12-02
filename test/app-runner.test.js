@@ -82,7 +82,7 @@ test('failureHint maps known causes to the fix to suggest', () => {
     ['IllegalStateException: contexa.datasource.url must be configured', 'run.hint.datasource'],
     ['Connection to 127.0.0.1:55432 refused. Check that the hostname and port are correct', 'run.hint.database'],
     ['Caused by: java.net.ConnectException: Connection refused', 'run.hint.database'],
-    // The reasons Contexa 0.3.x gives when it refuses to start on another Spring Boot version.
+    // The reasons the startup gives for a Spring Boot version other than 4.x.
     ['Contexa runs on Spring Boot 4.x, and this application runs on Spring Boot 3.5.16.', 'run.hint.boot4'],
     ['Contexa runs on Spring Boot 4.x; Spring Boot 5.0.0 is not supported yet.', 'run.hint.boot4'],
     ['IllegalArgumentException: OpenAI API key must be set', 'run.hint.apiKey'],
