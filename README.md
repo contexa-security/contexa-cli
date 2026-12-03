@@ -1,6 +1,6 @@
 # Contexa CLI
 
-Adds [Contexa](https://docs.ctxa.ai/) to a Spring Boot 3.5 application and gets it running.
+Adds [Contexa](https://docs.ctxa.ai/) 0.3.0 to a Spring Boot 4 application and gets it running.
 
 ```bash
 cd your-spring-boot-project
@@ -34,14 +34,13 @@ binaries exist for Linux x64, macOS Apple Silicon and Windows x64.
 
 | What | Why |
 |---|---|
-| Java 17 or newer | Spring Boot 3 and Contexa |
-| A Spring Boot **3.5.x** application | Contexa 0.1.x does not start on 3.4 and older, and does not support Spring Boot 4 yet. `contexa init` stops before changing anything if it finds another version |
+| Java 17 or newer | Spring Boot 4 and Contexa |
+| A Spring Boot **4.x** application | Contexa 0.3.0 does not start on Spring Boot 3 and older, and does not support Spring Boot 5 yet. `contexa init` stops before changing anything if it finds another major version |
 | Docker (Docker Desktop on Windows/macOS) | Runs the local PostgreSQL with pgvector. Not needed with `--db-url` |
 | Ollama, or an OpenAI / Anthropic API key | The AI model. Without a running Ollama, Contexa starts one in Docker |
 
-No project yet? Run `contexa init` in an empty folder: it creates a small Spring Boot 3.5
-application with Contexa and sample sign-in accounts. (start.spring.io only creates Spring Boot 4
-projects now.)
+No project yet? Run `contexa init` in an empty folder: it creates a small Spring Boot 4.2
+application with Contexa and sample sign-in accounts.
 
 ---
 
@@ -49,7 +48,7 @@ projects now.)
 
 In your project:
 
-- Adds `ai.ctxa:spring-boot-starter-contexa`, `spring-boot-starter-security`, the Spring AI BOM, the
+- Adds `ai.ctxa:spring-boot-starter-contexa:0.3.0`, `spring-boot-starter-security`, the Spring AI 2.1.0 BOM, the
   model starter and the PgVector starter to the build file (Maven, Gradle Groovy or Kotlin DSL, also
   inside multi-module builds). The Contexa starter alone changes nothing in an application:
   `@EnableAISecurity` is the decision to apply security, and Spring Security is what applies it.
@@ -163,8 +162,8 @@ any more, `contexa reset` offers to remove them (or use `contexa reset --service
 | You see | Do this |
 |---|---|
 | `contexa: command not found` right after installing | Run the `export PATH=...` line the installer printed, or open a new terminal |
-| `SPRING_BOOT_UNSUPPORTED` / `SPRING_BOOT_TOO_OLD` | Contexa needs Spring Boot 3.5.x. Change the version to 3.5.x, or start from `contexa init` in an empty folder |
-| `BOOT4_DEPENDENCIES` | The build file is on Spring Boot 3.5 but still names Spring Boot 4 starters (`spring-boot-starter-webmvc` is `spring-boot-starter-web` in 3.5; `spring-boot-starter-webmvc-test` and every other `...-test` starter is `spring-boot-starter-test`). The message lists each replacement |
+| `SPRING_BOOT_TOO_OLD` | Contexa needs Spring Boot 4.x. Change the version to 4.x, or start from `contexa init` in an empty folder |
+| `SPRING_BOOT_UNSUPPORTED` | Contexa does not support Spring Boot 5 and newer yet. Use Spring Boot 4.x |
 | `NO_APPLICATION` / `CONTEXA_SOURCE` | The build has Spring Boot modules but none of them is an application: they are libraries (bootJar turned off) or have no class with `@SpringBootApplication`, or the folder is the source code of Contexa itself. In a terminal `contexa init` offers to create the sample application in `contexa-demo` below the folder; run it in your application's folder (or with `--dir <that folder>`) to set up your own application |
 | `DOCKER_MISSING` / `DOCKER_STOPPED` | Install or start Docker Desktop, or use `--db-url` with your own PostgreSQL |
 | `OLLAMA_MISSING` | Install Ollama from https://ollama.com/download, or use `--provider openai` |
