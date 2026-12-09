@@ -183,6 +183,7 @@
   "init.done.ready.databaseExternal": "your own PostgreSQL {0}, user {1}; the password is not stored",
   "init.done.ready.modelOllama": "Ollama at {0}: chat {1}, embeddings {2}",
   "init.done.ready.modelHosted": "{0} for chat (API key: {1}); embeddings by Ollama at {3}: {2}",
+  "init.done.ready.modelOpenAi": "{0} for chat and embeddings ({2}) (API key: {1})",
   "init.done.ready.inbox": "{0} (the one-time sign-in codes arrive here)",
   "init.done.ready.passwords": "kept in {0}, outside your project",
   "init.done.apiKey.env": "the environment variable {0}",

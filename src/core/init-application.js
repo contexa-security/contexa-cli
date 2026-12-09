@@ -743,8 +743,12 @@ function printDone(context) {
       : apiKey.source === 'environment' ? t('init.done.apiKey.env', apiKey.env)
         : apiKey.source === 'application' ? t('init.done.apiKey.app')
           : t('init.done.apiKey.file', credentialsPath());
-    row('init.done.label.model', t('init.done.ready.modelHosted', label, keyWhere, models.embedding,
-      ollamaUrl || 'http://127.0.0.1:11434'));
+    if (provider === 'openai') {
+      row('init.done.label.model', t('init.done.ready.modelOpenAi', label, keyWhere, models.embedding));
+    } else {
+      row('init.done.label.model', t('init.done.ready.modelHosted', label, keyWhere, models.embedding,
+        ollamaUrl || 'http://127.0.0.1:11434'));
+    }
   }
   if (mailUi) row('init.done.label.inbox', t('init.done.ready.inbox', mailUi));
   row('init.done.label.mode', t('init.done.mode'));

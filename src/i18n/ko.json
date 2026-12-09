@@ -183,6 +183,7 @@
   "init.done.ready.databaseExternal": "직접 쓰시는 PostgreSQL {0}, 아이디 {1}. 비밀번호는 저장하지 않습니다",
   "init.done.ready.modelOllama": "Ollama({0}): 대화 {1}, 임베딩 {2}",
   "init.done.ready.modelHosted": "대화는 {0}(API 키: {1}), 임베딩은 Ollama({3}): {2}",
+  "init.done.ready.modelOpenAi": "대화·임베딩({2}) 모두 {0}(API 키: {1})",
   "init.done.ready.inbox": "{0}(로그인 일회용 코드가 여기로 옵니다)",
   "init.done.ready.passwords": "프로젝트 밖의 {0}에 보관",
   "init.done.apiKey.env": "환경 변수 {0}",
