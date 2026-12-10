@@ -46,6 +46,7 @@ const {
   injectSpringAiDeps,
   injectSecurityStarter,
   injectEnableAiSecurity,
+  injectSampleProtectable,
 } = require('./injector/build');
 const {
   planContexaConfig,
@@ -162,6 +163,7 @@ async function findApplication(opts, interactive) {
     dir = sample.projectDir;
     project = await detectProject(dir);
     project.createdSample = true;
+    project.sampleControllerPath = sample.sampleControllerPath;
   }
   return { installRoot: dir, project };
 }
@@ -492,6 +494,9 @@ async function applyProjectChanges(context) {
     { filePath: configPlan.filePath, kind: 'contexa-config' },
   ];
   if (!project.hasEnableAiSecurity) plannedFiles.push({ filePath: mainClass, kind: 'application-source' });
+  if (project.createdSample && project.sampleControllerPath) {
+    plannedFiles.push({ filePath: project.sampleControllerPath, kind: 'application-source' });
+  }
   if (configPlan.importTarget) plannedFiles.push({ filePath: configPlan.importTarget, kind: 'config-import' });
 
   const transactionId = await beginInstallTransaction(installRoot, {
@@ -525,6 +530,16 @@ async function applyProjectChanges(context) {
         await recordChange(installRoot, result.filePath, { kind: 'application-source', reason: '@EnableAISecurity' }, MODE);
       }
       annotation.succeed(t('init.step.annotationDone', relative(installRoot, result.filePath)));
+    }
+
+    if (project.createdSample && project.sampleControllerPath) {
+      const sampleProtectable = await injectSampleProtectable(project.sampleControllerPath);
+      if (sampleProtectable.changed) {
+        await recordChange(installRoot, sampleProtectable.filePath, {
+          kind: 'application-source',
+          reason: '@Protectable',
+        }, MODE);
+      }
     }
 
     const config = step(t('init.step.config'));

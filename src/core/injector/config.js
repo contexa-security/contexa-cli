@@ -143,6 +143,12 @@ function buildContexaSettings(options) {
     put('contexa.llm.chat.ollama.base-url', `\${CONTEXA_OLLAMA_BASE_URL:${ollamaBaseUrl}}`);
     put('contexa.llm.chat.ollama.model', chatModel);
     put('contexa.llm.embedding.ollama.model', embeddingModel);
+    put('contexa.llm.model-capabilities.ollama.context-length', 8192);
+    if (provider === 'ollama') {
+      put('contexa.security.plane.llm-timeout.provider-call-timeout-ms', 120000);
+      put('contexa.security.tiered.layer1.timeout.llm-ms', 120000);
+      put('contexa.security.tiered.layer2.timeout-ms', 120000);
+    }
   }
   const key = providerKey(provider);
   if (key) put(key.property, `\${${key.env}:}`);

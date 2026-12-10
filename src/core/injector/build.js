@@ -502,6 +502,35 @@ async function injectEnableAiSecurity(projectDir, options = {}) {
   return { changed: true, filePath };
 }
 
+async function injectSampleProtectable(filePath) {
+  if (!filePath || !await fs.pathExists(filePath)) {
+    return { changed: false, filePath };
+  }
+  let source = await fs.readFile(filePath, 'utf8');
+  let code = maskSourceNonCode(source);
+  if (/@Protectable\b/.test(code)
+      || /@io\.contexa\.[\w.]*Protectable\b/.test(code)) {
+    return { changed: false, filePath };
+  }
+  const newline = source.includes('\r\n') ? '\r\n' : '\n';
+  const importedType = 'io.contexa.contexacommon.annotation.Protectable';
+  const importPattern = new RegExp(`^\\s*import\\s+${escapeForRegex(importedType)}(?:;)?\\s*$`, 'm');
+  if (!importPattern.test(source)) {
+    source = insertImport(source, importedType, path.extname(filePath), newline);
+  }
+  code = maskSourceNonCode(source);
+  const mappingMatch = code.match(/^([ \t]*)@GetMapping\b/m);
+  if (!mappingMatch) {
+    return { changed: false, filePath };
+  }
+  const indent = mappingMatch[1] || '';
+  source = source.slice(0, mappingMatch.index)
+    + `${indent}@Protectable${newline}`
+    + source.slice(mappingMatch.index);
+  await fs.writeFile(filePath, source);
+  return { changed: true, filePath };
+}
+
 function insertImport(source, importedType, extension, newline) {
   const suffix = extension === '.java' ? ';' : '';
   const importLine = `import ${importedType}${suffix}`;
@@ -548,6 +577,7 @@ module.exports = {
   injectGradleDep,
   injectSpringAiDeps,
   injectEnableAiSecurity,
+  injectSampleProtectable,
   inspectAiDependencies,
   findTopLevelDependenciesInsertIndex,
   insertIntoTopLevelDependencies,

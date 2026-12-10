@@ -140,7 +140,7 @@ public class OrderController {
     }
 }
 `);
-  return { projectDir: targetDir, name };
+  return { projectDir: targetDir, name, sampleControllerPath: path.join(javaDir, 'OrderController.java') };
 }
 
 module.exports = {

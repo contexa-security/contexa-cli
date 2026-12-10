@@ -55,7 +55,14 @@ test('ollama: Contexa database, SHADOW mode, Ollama chat and embeddings, no API 
         password: '${CONTEXA_DB_PASSWORD:contexa}',
         isolation: { 'contexa-owned-application': true },
       },
-      security: { zerotrust: { mode: 'SHADOW' } },
+      security: {
+        zerotrust: { mode: 'SHADOW' },
+        plane: { 'llm-timeout': { 'provider-call-timeout-ms': 120000 } },
+        tiered: {
+          layer1: { timeout: { 'llm-ms': 120000 } },
+          layer2: { 'timeout-ms': 120000 },
+        },
+      },
       llm: {
         selection: {
           chat: { mode: 'dynamic-priority', priority: 'ollama' },
@@ -63,6 +70,7 @@ test('ollama: Contexa database, SHADOW mode, Ollama chat and embeddings, no API 
         },
         chat: { ollama: { 'base-url': '${CONTEXA_OLLAMA_BASE_URL:http://127.0.0.1:11434}', model: 'qwen3:8b' } },
         embedding: { ollama: { model: 'mxbai-embed-large' } },
+        'model-capabilities': { ollama: { 'context-length': 8192 } },
       },
     },
   });

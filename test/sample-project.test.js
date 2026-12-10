@@ -54,7 +54,9 @@ test('createSampleProject writes a Spring Boot 4.2 Maven application with the sc
   try {
     const target = path.join(dir, 'Shop');
     const result = await createSampleProject(target);
-    assert.deepEqual(result, { projectDir: target, name: 'shop' });
+    assert.equal(result.projectDir, target);
+    assert.equal(result.name, 'shop');
+    assert.equal(result.sampleControllerPath, path.join(target, 'src/main/java/com/example/shop/OrderController.java'));
 
     assert.equal(SAMPLE_SPRING_BOOT_VERSION, releaseManifest.dependencyVersions.sampleSpringBoot);
     assert.equal(SAMPLE_SPRING_BOOT_VERSION, '4.2.0');
@@ -86,8 +88,10 @@ test('createSampleProject writes a Spring Boot 4.2 Maven application with the sc
     assert.match(main, /^package com\.example\.shop;$/m);
     assert.match(main, /@SpringBootApplication\npublic class ShopApplication \{/);
     assert.match(main, /SpringApplication\.run\(ShopApplication\.class, args\)/);
-    assert.match(await fs.readFile(path.join(target, 'src/main/java/com/example/shop/OrderController.java'), 'utf8'),
-      /@GetMapping\("\/api\/orders"\)/);
+    const orderController = await fs.readFile(path.join(target, 'src/main/java/com/example/shop/OrderController.java'), 'utf8');
+    assert.doesNotMatch(orderController, /@Protectable/, 'sample starts as plain Spring Boot so reset compiles cleanly');
+    assert.doesNotMatch(orderController, /io\.contexa/, 'sample starts without Contexa imports before init');
+    assert.match(orderController, /@GetMapping\("\/api\/orders"\)/);
   } finally { await fs.remove(dir); }
 });
 
@@ -129,5 +133,26 @@ test('createSampleProject refuses a folder that already has files and writes not
     await fs.ensureDir(path.join(hiddenOnly, '.git'));
     await createSampleProject(hiddenOnly);
     assert.ok(await fs.pathExists(path.join(hiddenOnly, 'pom.xml')));
+  } finally { await fs.remove(dir); }
+});
+
+test('injectSampleProtectable adds @Protectable idempotently while leaving sample base reversible', async () => {
+  const { injectSampleProtectable } = require('../src/core/injector/build');
+  const dir = await tempDir();
+  try {
+    const target = path.join(dir, 'Shop');
+    const { sampleControllerPath } = await createSampleProject(target);
+    const before = await fs.readFile(sampleControllerPath, 'utf8');
+    assert.doesNotMatch(before, /@Protectable/);
+
+    const first = await injectSampleProtectable(sampleControllerPath);
+    assert.equal(first.changed, true);
+    const after = await fs.readFile(sampleControllerPath, 'utf8');
+    assert.match(after, /^import io\.contexa\.contexacommon\.annotation\.Protectable;$/m);
+    assert.match(after, /^\s+@Protectable\r?\n\s+@GetMapping\("\/api\/orders"\)/m);
+
+    const second = await injectSampleProtectable(sampleControllerPath);
+    assert.equal(second.changed, false);
+    assert.equal(await fs.readFile(sampleControllerPath, 'utf8'), after);
   } finally { await fs.remove(dir); }
 });
