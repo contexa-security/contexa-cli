@@ -1,0 +1,222 @@
+'use strict';
+
+// `contexa model publish` against an HTTP server of the test that answers like Hugging Face and a second one that stands for its
+// file storage. Nothing here reaches Hugging Face.
+
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('fs-extra');
+const path = require('node:path');
+
+const { adapterFiles, adapterFolder, active, computer, listen, sha256, writeFiles } = require('./model-fixtures');
+
+const REPOSITORY = 'example/contexa-l1';
+const COMMIT = 'd'.repeat(40);
+const TOKEN = 'hf_test_not_a_real_token_0000';
+const PART_BYTES = 1500;
+
+// `existing`: { private } of a repository that is there; `mode(path)`: how Hugging Face wants a file; `refuse[path]`: { status, body }.
+async function huggingFace(t, { existing = null, mode, refuse = {}, partsFrom = Infinity } = {}) {
+  const calls = [];
+  const stored = {};
+  const modeOf = mode || (name => (/\.(safetensors|gguf)$/.test(name) ? 'lfs' : 'regular'));
+  const read = (request, done) => {
+    const chunks = [];
+    request.on('data', chunk => chunks.push(chunk));
+    request.on('end', () => done(Buffer.concat(chunks)));
+  };
+  const storage = await listen(t, (request, response) => read(request, body => {
+    calls.push({ server: 'storage', method: request.method, url: request.url, authorization: request.headers.authorization });
+    const [, oid, part] = request.url.split('/');
+    stored[oid] = stored[oid] || [];
+    stored[oid][Number(part || 1) - 1] = body;
+    response.setHeader('etag', `"etag-${part || 1}"`);
+    response.end();
+  }));
+  const hub = await listen(t, (request, response) => read(request, body => {
+    const text = body.toString();
+    const call = { server: 'hub', method: request.method, url: request.url, authorization: request.headers.authorization, text };
+    calls.push(call);
+    const answer = (status, value) => {
+      response.writeHead(status, { 'content-type': 'application/json' });
+      response.end(JSON.stringify(value));
+    };
+    if (refuse[request.url]) return answer(refuse[request.url].status, refuse[request.url].body);
+    if (request.url === `/api/models/${REPOSITORY}`) return existing ? answer(200, { id: REPOSITORY, ...existing }) : answer(404, { error: 'Repository not found' });
+    if (request.url === '/api/repos/create') return answer(200, { url: 'x', name: REPOSITORY, id: '0'.repeat(24) });
+    if (request.url === `/api/models/${REPOSITORY}/preupload/main`) {
+      return answer(200, { commitOid: '0'.repeat(40), files: JSON.parse(text).files.map(file => ({ path: file.path, uploadMode: modeOf(file.path), shouldIgnore: false })) });
+    }
+    if (request.url === `/${REPOSITORY}.git/info/lfs/objects/batch`) {
+      return answer(200, {
+        transfer: 'multipart',
+        objects: JSON.parse(text).objects.map(({ oid, size }) => {
+          if (size < partsFrom) return { oid, size, actions: { upload: { href: `${storage.url}/${oid}` }, verify: { href: `${hub.url}/verify` } } };
+          const parts = Array.from({ length: Math.ceil(size / PART_BYTES) }, (_, index) => [String(index + 1).padStart(5, '0'), `${storage.url}/${oid}/${index + 1}`]);
+          return { oid, size, actions: { upload: { href: `${hub.url}/complete`, header: { chunk_size: String(PART_BYTES), ...Object.fromEntries(parts) } } } };
+        }),
+      });
+    }
+    if (['/verify', '/complete'].includes(request.url)) return answer(200, {});
+    if (request.url === `/api/models/${REPOSITORY}/commit/main`) {
+      return answer(200, { success: true, commitOid: COMMIT, commitUrl: `https://huggingface.co/${REPOSITORY}/commit/${COMMIT}`, hookOutput: '' });
+    }
+    return answer(404, { error: `unexpected ${request.url}` });
+  }));
+  return {
+    ...hub,
+    calls,
+    to: url => calls.filter(call => call.url === url),
+    content: oid => stored[oid] && Buffer.concat(stored[oid]),
+    commit: () => calls.filter(call => call.url.endsWith('/commit/main')).map(call => call.text.trim().split('\n').map(line => JSON.parse(line)))[0],
+  };
+}
+
+async function publisher(t) {
+  const machine = await computer(t);
+  const { sandbox } = machine;
+  const card = path.join(sandbox.root, 'card.md');
+  await fs.writeFile(card, '---\nlicense: apache-2.0\n---\n# The Contexa model\n');
+  const publish = (hub, args = [], more = {}) => machine.run(['model', 'publish', '--repo', REPOSITORY, ...args],
+    { HF_ENDPOINT: hub.url, HF_TOKEN: TOKEN, ...more });
+  return { ...machine, card, adapter: await adapterFolder(sandbox, 'one'), publish };
+}
+
+function withoutToken(result) {
+  assert.doesNotMatch(result.output, new RegExp(TOKEN), 'the token is not on the screen');
+  return result;
+}
+
+test('publish uploads the adapter, the card and what else is given, and prints the release the catalog takes', async t => {
+  const { sandbox, card, adapter, publish } = await publisher(t);
+  const hub = await huggingFace(t, { partsFrom: 4000 });
+  const given = {
+    merged: { 'config.json': Buffer.from('{}'), 'model.safetensors': Buffer.from('merged '.repeat(600)), '.cache/x': Buffer.from('no') },
+    report: { 'gate.md': Buffer.from('# Results'), 'runs/one.json': Buffer.from('{"ok":true}') },
+    gguf: { 'contexa-l1-q4.gguf': Buffer.from('gguf '.repeat(50)) },
+  };
+  for (const [name, files] of Object.entries(given)) await writeFiles(path.join(sandbox.root, name), files);
+  const result = withoutToken(await publish(hub, ['--yes', '--adapter', adapter, '--card', card,
+    '--merged', path.join(sandbox.root, 'merged'), '--gguf', path.join(sandbox.root, 'gguf', 'contexa-l1-q4.gguf'),
+    '--report', path.join(sandbox.root, 'report')]));
+  assert.equal(result.code, 0, result.output);
+
+  const files = adapterFiles('one');
+  const expected = {
+    'README.md': await fs.readFile(card),
+    ...files,
+    'merged/config.json': given.merged['config.json'],
+    'merged/model.safetensors': given.merged['model.safetensors'],
+    'gguf/contexa-l1-q4.gguf': given.gguf['contexa-l1-q4.gguf'],
+    'report/gate.md': given.report['gate.md'],
+    'report/runs/one.json': given.report['runs/one.json'],
+  };
+  const [header, ...operations] = hub.commit();
+  assert.equal(header.key, 'header');
+  assert.ok(header.value.summary);
+  assert.deepEqual(operations.map(item => item.value.path).sort(), Object.keys(expected).sort());
+  for (const { key, value } of operations) {
+    const data = expected[value.path];
+    if (/\.(safetensors|gguf)$/.test(value.path)) {
+      assert.deepEqual({ key, value }, { key: 'lfsFile', value: { path: value.path, algo: 'sha256', oid: sha256(data), size: data.length } });
+      assert.deepEqual(hub.content(value.oid), data, `${value.path} arrived whole`);
+    } else {
+      assert.deepEqual({ key, value }, { key: 'file', value: { path: value.path, encoding: 'base64', content: data.toString('base64') } });
+    }
+    assert.match(result.stdout, new RegExp(`${sha256(data)}`), `the sha256 of ${value.path} is shown`);
+  }
+  const [parts] = hub.to('/complete').map(call => JSON.parse(call.text));
+  assert.deepEqual(parts, {
+    oid: sha256(expected['merged/model.safetensors']),
+    parts: [1, 2, 3].map(number => ({ partNumber: number, etag: `"etag-${number}"` })),
+  });
+  assert.deepEqual(JSON.parse(hub.to('/api/repos/create')[0].text), { type: 'model', organization: 'example', name: 'contexa-l1', private: false });
+
+  for (const call of hub.calls) {
+    if (call.server === 'storage' || call.url === '/complete') assert.equal(call.authorization, undefined, 'the storage gets no token');
+    else assert.equal(call.authorization, `Bearer ${TOKEN}`, call.url);
+  }
+  const { release } = JSON.parse(result.stdout.slice(result.stdout.indexOf('{'), result.stdout.lastIndexOf('}') + 1));
+  assert.deepEqual(release, {
+    repository: REPOSITORY, commit: COMMIT, files: Object.fromEntries(Object.entries(files).map(([name, data]) => [name, sha256(data)])),
+  });
+  assert.equal(require('../src/core/model-store').releaseSource(release).edition, COMMIT, 'install takes this release as it is');
+});
+
+test('publish takes the installed edition when no adapter is named, and reads the token Hugging Face\'s tools saved', async t => {
+  const machine = await publisher(t);
+  const { sandbox, card, adapter, project, publish } = machine;
+  const hub = await huggingFace(t, { existing: { private: true } });
+  const saved = { HF_TOKEN: undefined };
+  const none = withoutToken(await publish(hub, ['--yes', '--card', card, '--adapter', adapter], saved));
+  assert.equal(none.code, 1, none.output);
+  assert.match(none.stderr, /MODEL_TOKEN_MISSING .*HF_TOKEN/);
+  await fs.outputFile(path.join(sandbox.home, '.cache', 'huggingface', 'token'), `${TOKEN}\n`);
+
+  const missing = await publish(hub, ['--yes', '--card', card], saved);
+  assert.equal(missing.code, 1, missing.output);
+  assert.match(missing.stderr, /MODEL_NOT_INSTALLED .*--adapter/);
+  assert.deepEqual(hub.calls, [], 'Hugging Face was not asked for anything yet');
+
+  assert.equal((await machine.run(['model', 'install', '--yes', '--adapter', adapter, '--dir', project])).code, 0);
+  const result = withoutToken(await publish(hub, ['--yes', '--card', card, '--private'], saved));
+  assert.equal(result.code, 0, result.output);
+  assert.match(hub.commit()[0].value.summary, new RegExp((await active(sandbox)).current));
+  assert.deepEqual(hub.to('/api/repos/create'), [], 'the repository is there');
+  assert.equal(hub.calls[0].authorization, `Bearer ${TOKEN}`);
+});
+
+test('publish stops before anything is sent without a card, and before anything is uploaded when it was not agreed to', async t => {
+  const { sandbox, card, adapter, publish } = await publisher(t);
+  const hub = await huggingFace(t);
+  const without = await publish(hub, ['--yes', '--adapter', adapter]);
+  assert.equal(without.code, 1, without.output);
+  assert.match(without.stderr, /MODEL_CARD_REQUIRED .*--card/);
+  const empty = path.join(sandbox.root, 'empty.md');
+  await fs.writeFile(empty, '\n');
+  assert.match((await publish(hub, ['--yes', '--adapter', adapter, '--card', empty])).stderr, /MODEL_CARD_REQUIRED/);
+  assert.match((await publish(hub, ['--yes', '--adapter', adapter, '--card', card, '--report', path.join(sandbox.root, 'gone')])).stderr,
+    /MODEL_FILES_MISSING .*gone/);
+  assert.deepEqual(hub.calls, []);
+
+  const asked = withoutToken(await publish(hub, ['--adapter', adapter, '--card', card]));
+  assert.equal(asked.code, 1, asked.output);
+  assert.match(asked.stdout, /https?:\/\/\S+\/example\/contexa-l1/, 'where it goes');
+  assert.match(asked.stdout, /visible to everyone/);
+  for (const name of ['README.md', 'adapter_config.json', 'adapter_model.safetensors']) assert.ok(asked.stdout.includes(name), name);
+  assert.match(asked.stderr, /MODEL_PUBLISH_NOT_CONFIRMED .*--yes/);
+  assert.deepEqual(hub.calls.map(call => call.method), ['GET'], 'it was only looked at');
+});
+
+test('publish does not put a private model into a public repository, nor into one it cannot upload to', async t => {
+  const { card, adapter, publish } = await publisher(t);
+  const open = await huggingFace(t, { existing: { private: false } });
+  const exposed = await publish(open, ['--yes', '--private', '--adapter', adapter, '--card', card]);
+  assert.equal(exposed.code, 1, exposed.output);
+  assert.match(exposed.stderr, /MODEL_REPOSITORY_PUBLIC/);
+  assert.deepEqual(open.calls.map(call => call.method), ['GET']);
+
+  const xet = await huggingFace(t, { existing: { private: true }, mode: name => (/safetensors$/.test(name) ? 'xet' : 'regular') });
+  const unsupported = await publish(xet, ['--yes', '--adapter', adapter, '--card', card]);
+  assert.equal(unsupported.code, 1, unsupported.output);
+  assert.match(unsupported.stderr, /MODEL_REPOSITORY_UNSUPPORTED/);
+  assert.equal(xet.commit(), undefined);
+
+  const wrong = await publish(xet, ['--yes', '--adapter', adapter, '--card', card, '--repo', 'no-owner']);
+  assert.match(wrong.stderr, /MODEL_REPOSITORY_INVALID/);
+});
+
+test('what Hugging Face refuses is told without the token, and nothing is committed', async t => {
+  const { card, adapter, publish } = await publisher(t);
+  const denied = await huggingFace(t, { refuse: { [`/api/models/${REPOSITORY}`]: { status: 401, body: { error: `Invalid credentials ${TOKEN}` } } } });
+  const refused = withoutToken(await publish(denied, ['--yes', '--adapter', adapter, '--card', card]));
+  assert.equal(refused.code, 1, refused.output);
+  assert.match(refused.stderr, /MODEL_TOKEN_REFUSED .*401/);
+
+  const commitUrl = `/api/models/${REPOSITORY}/commit/main`;
+  const invalid = await huggingFace(t, { existing: { private: true }, refuse: { [commitUrl]: { status: 400, body: { error: 'Invalid metadata in README.md' } } } });
+  const failed = withoutToken(await publish(invalid, ['--yes', '--adapter', adapter, '--card', card]));
+  assert.equal(failed.code, 1, failed.output);
+  assert.match(failed.stderr, /MODEL_PUBLISH_FAILED .*Invalid metadata in README\.md/);
+  assert.doesNotMatch(failed.stdout, /"commit"/);
+});

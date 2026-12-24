@@ -1,0 +1,79 @@
+{
+  "schemaVersion": 1,
+  "catalogVersion": "0.5.0",
+  "adapter": {
+    "baseModel": "Qwen/Qwen3-4B-Instruct-2507",
+    "baseRevision": "cdbee75f17c01a7cc42f958dc650907174af0554",
+    "release": {
+      "repository": "",
+      "commit": "",
+      "files": {}
+    }
+  },
+  "requirements": {
+    "minGpu16gVramGb": 15.5,
+    "minGpu8gVramGb": 7.5,
+    "minGpuRamGb": 12,
+    "minCpuOrAppleRamGb": 16,
+    "minDiskFreeGb": 10,
+    "minDiskFreeVllmGb": 36
+  },
+  "tiers": {
+    "vllm_gpu_16g": {
+      "id": "vllm_gpu_16g",
+      "engine": "vllm",
+      "profile": "SERVER_GPU",
+      "vllmImage": "vllm/vllm-openai:v0.35.0",
+      "vllmPlugins": [],
+      "quantization": null,
+      "l1ModelName": "contexa-l1",
+      "kvCacheDtype": "auto",
+      "gpuMemoryUtilization": 0.85,
+      "maxModelLen": 16384,
+      "maxNumSeqs": 16,
+      "enforceEager": false,
+      "embeddingModel": "bge-m3",
+      "embeddingCpuOnly": false,
+      "approxDownloadGb": 18
+    },
+    "vllm_gpu_8g": {
+      "id": "vllm_gpu_8g",
+      "engine": "vllm",
+      "profile": "LOCAL_8GB",
+      "vllmImage": "vllm/vllm-openai:v0.35.0",
+      "vllmPlugins": ["vllm-bnb-plugin==0.0.3", "bitsandbytes==0.51.0"],
+      "quantization": "bitsandbytes",
+      "l1ModelName": "contexa-l1",
+      "kvCacheDtype": "fp8",
+      "gpuMemoryUtilization": 0.8,
+      "maxModelLen": 10240,
+      "maxNumSeqs": 4,
+      "enforceEager": true,
+      "embeddingModel": "bge-m3",
+      "embeddingCpuOnly": true,
+      "approxDownloadGb": 18
+    },
+    "ollama_apple_silicon": {
+      "id": "ollama_apple_silicon",
+      "engine": "ollama",
+      "profile": "LOCAL_8GB",
+      "chatModel": "contexa-guard-4b:q4_k_m",
+      "embeddingModel": "bge-m3",
+      "legacyEmbeddingModel": "mxbai-embed-large",
+      "preferNativeOllama": true,
+      "cpuAsyncSafeTimeout": false,
+      "approxDownloadGb": 3.8
+    },
+    "ollama_cpu_16g": {
+      "id": "ollama_cpu_16g",
+      "engine": "ollama",
+      "profile": "LOCAL_8GB",
+      "chatModel": "contexa-guard-4b:q4_k_m",
+      "embeddingModel": "mxbai-embed-large",
+      "legacyEmbeddingModel": "mxbai-embed-large",
+      "preferNativeOllama": true,
+      "cpuAsyncSafeTimeout": true,
+      "approxDownloadGb": 3.3
+    }
+  }
+}

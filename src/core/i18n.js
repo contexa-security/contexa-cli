@@ -4,6 +4,8 @@ const SUPPORTED = ['en', 'ko'];
 const DEFAULT_LOCALE = 'en';
 
 let currentLocale = DEFAULT_LOCALE;
+// The command a message tells to run again: `contexa init`, unless another command does its work through init.
+let currentCommand = 'contexa init';
 
 // Use require() so that esbuild inlines JSON bundles into the SEA binary.
 // fs.readFileSync against a relative path would break once packaged.
@@ -59,14 +61,18 @@ function getLocale() {
   return currentLocale;
 }
 
-// Translate a key with optional positional arguments.
+function setCommand(command) {
+  currentCommand = command;
+}
+
+// Translate a key with optional positional arguments; {command} is the command to run again.
 // Falls back to English bundle, then to the key itself - never throws.
 function t(key, ...args) {
   const bundle = bundles[currentLocale] || bundles[DEFAULT_LOCALE];
   let value = bundle[key];
   if (value === undefined) value = bundles[DEFAULT_LOCALE][key];
   if (value === undefined) return key;
-  return args.reduce((acc, arg, i) => acc.split(`{${i}}`).join(String(arg)), value);
+  return args.reduce((acc, arg, i) => acc.split(`{${i}}`).join(String(arg)), value.split('{command}').join(currentCommand));
 }
 
 function formatError(error, fallbackCode = 'UNEXPECTED_ERROR') {
@@ -86,6 +92,7 @@ module.exports = {
   detectLocale,
   setLocale,
   getLocale,
+  setCommand,
   t,
   formatError,
   SUPPORTED,

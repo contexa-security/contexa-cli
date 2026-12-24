@@ -21,6 +21,14 @@
 const { spawnSync } = require('child_process');
 const { TIMEOUTS } = require('./timeouts');
 const DEFAULT_DOCKER_TIMEOUT_MS = TIMEOUTS.dockerDefaultMs;
+// Saving, loading or copying tens of gigabytes.
+const DOCKER_WORK_TIMEOUT_MS = 60 * 60 * 1000;
+
+// Test hook: CONTEXA_TEST_DOCKER names a script that stands in for the docker command.
+function spawnDocker(args, opts) {
+  const script = process.env.CONTEXA_TEST_DOCKER;
+  return script ? spawnSync(process.execPath, [script, ...args], opts) : spawnSync('docker', args, opts);
+}
 
 function boundedOptions(opts, defaultTimeoutMs = DEFAULT_DOCKER_TIMEOUT_MS) {
   return opts.timeout === undefined ? { ...opts, timeout: defaultTimeoutMs } : opts;
@@ -30,7 +38,7 @@ function boundedOptions(opts, defaultTimeoutMs = DEFAULT_DOCKER_TIMEOUT_MS) {
 // spawn. Mirrors execSync's contract so existing call sites can switch over
 // without restructuring control flow.
 function dockerSync(args, opts = {}) {
-  const r = spawnSync('docker', args, { ...boundedOptions(opts), shell: false });
+  const r = spawnDocker(args, { ...boundedOptions(opts), shell: false });
   if (r.error) throw r.error;
   if (r.status !== 0) {
     const err = new Error(`docker ${args.join(' ')} exited with status ${r.status}`);
@@ -46,7 +54,25 @@ function dockerSync(args, opts = {}) {
 // Use this when non-zero exit is a meaningful signal (e.g. health probes,
 // presence checks) rather than an error.
 function dockerTry(args, opts = {}) {
-  return spawnSync('docker', args, { ...boundedOptions(opts), shell: false });
+  return spawnDocker(args, { ...boundedOptions(opts), shell: false });
+}
+
+// A docker command that may work for long. When it fails, the last line it wrote is the reason.
+function dockerWork(args) {
+  const r = dockerTry(args, { stdio: 'pipe', timeout: DOCKER_WORK_TIMEOUT_MS, maxBuffer: 64 * 1024 * 1024 });
+  if (!r.error && r.status === 0) return;
+  const reason = r.error ? r.error.message : r.stderr.toString().trim().split(/\r?\n/).pop();
+  const error = new Error(`docker ${args[0]}: ${reason}`);
+  error.code = 'DOCKER_FAILED';
+  error.messageKey = 'local.error.docker';
+  error.messageArgs = [args[0], reason];
+  throw error;
+}
+
+// The size of an image of this computer in bytes, or null when it is not here.
+function imageBytes(name) {
+  const r = dockerTry(['image', 'inspect', '--format', '{{.Size}}', name], { stdio: 'pipe', timeout: TIMEOUTS.dockerInspectMs * 2 });
+  return !r.error && r.status === 0 ? Number(r.stdout.toString().trim()) || 0 : null;
 }
 
 // Which Compose is available: the `docker compose` plugin (v2), or the standalone
@@ -54,7 +80,7 @@ function dockerTry(args, opts = {}) {
 let composeFlavor;
 function composeKind() {
   if (composeFlavor !== undefined) return composeFlavor;
-  const plugin = spawnSync('docker', ['compose', 'version'], { stdio: 'ignore', timeout: TIMEOUTS.dockerCliProbeMs * 3, shell: false });
+  const plugin = spawnDocker(['compose', 'version'], { stdio: 'ignore', timeout: TIMEOUTS.dockerCliProbeMs * 3, shell: false });
   if (!plugin.error && plugin.status === 0) {
     composeFlavor = 'plugin';
   } else {
@@ -71,7 +97,7 @@ function dockerCompose(args, opts = {}) {
   if (composeKind() === 'standalone') {
     return spawnSync('docker-compose', args, { ...boundedOptions(opts), shell: false });
   }
-  return spawnSync('docker', ['compose', ...args], { ...boundedOptions(opts), shell: false });
+  return spawnDocker(['compose', ...args], { ...boundedOptions(opts), shell: false });
 }
 
 // True if the docker CLI is on PATH. Used by detector.js / preflight.js to
@@ -127,6 +153,8 @@ async function dockerComposeDown(projectName, infraDir, env, options = {}) {
 module.exports = {
   dockerSync,
   dockerTry,
+  dockerWork,
+  imageBytes,
   dockerCompose,
   composeKind,
   DEFAULT_DOCKER_TIMEOUT_MS,

@@ -52,17 +52,24 @@ const {
   planContexaConfig,
   ADMIN_PASSWORD_PROPERTY,
   APP_USER_PASSWORD_PROPERTY,
-  buildContexaSettings,
+  buildContexaSettings, hostUsesOpenAi, DEDICATED_MODEL,
   writeContexaConfig,
   providerKey,
 } = require('./injector/config');
 const {
   APPROXIMATE_MODEL_SIZE_GB,
+  DEFAULT_DEDICATED_EMBEDDING_MODEL,
+  DEFAULT_OLLAMA_EMBEDDING_MODEL,
+  isDedicatedProvider,
   normalizeProvider,
   ollamaModels,
+  usesCpuEmbeddingOllama,
+  usesLocalVllm,
   usesOllama,
 } = require('./provider');
+const { catalog, evaluateDedicatedEligibility, probeHardware } = require('./hardware-probe');
 const local = require('./local-infra');
+const { activeModel } = require('./model-store');
 const { pullOllamaModelWithProgress } = require('./ollama');
 const { checkDependencies, runCommandText } = require('./build-tool');
 const { hasCredential, readCredential, saveCredential, credentialsPath } = require('./credentials');
@@ -239,20 +246,103 @@ async function chooseMainClass(project, installRoot, interactive) {
 
 // --- 3. the one question --------------------------------------------------------------------
 
-async function chooseProvider(opts, previous, interactive) {
+// `serverReady`: the model server and its base model are on this computer already, so no room for them is asked for.
+function resolveDedicatedContext(opts, installRoot, interactive, previousProvider = null, serverReady = false) {
   const fromFlag = normalizeProvider(opts.provider);
-  if (fromFlag) return fromFlag;
-  if (!interactive) return previous || 'ollama';
+  const remoteLlmUrl = opts.llmUrl ? String(opts.llmUrl).trim().replace(/\/+$/, '') : null;
+  if (remoteLlmUrl) {
+    return {
+      remoteLlmUrl,
+      hardware: null,
+      eligibility: {
+        eligible: true,
+        tier: 'remote_vllm',
+        tierSpec: { ...catalog.tiers.vllm_gpu_16g, id: 'remote_vllm', embeddingCpuOnly: false },
+        reasonCode: 'OK_REMOTE_LLM_URL',
+        summary: `remote sLLM (${remoteLlmUrl})`,
+        recommendedSpec: null,
+      },
+    };
+  }
+  // A project set up with the dedicated model keeps it on a later run without --provider, so its hardware is checked too.
+  const needsProbe = interactive || isDedicatedProvider(fromFlag) || (!fromFlag && isDedicatedProvider(previousProvider));
+  if (!needsProbe) {
+    return { remoteLlmUrl: null, hardware: null, eligibility: null };
+  }
+  const hardware = probeHardware({ targetDir: installRoot });
+  if (serverReady) hardware.diskFreeGb = null;
+  const eligibility = evaluateDedicatedEligibility(hardware);
+  return { remoteLlmUrl: null, hardware, eligibility };
+}
+
+// The model server of this computer has nothing to serve before `contexa model install` has put an edition in place.
+function modelMissing(dedicatedContext) {
+  const spec = dedicatedContext.eligibility && dedicatedContext.eligibility.tierSpec;
+  return !dedicatedContext.model && usesLocalVllm('dedicated', spec, dedicatedContext.remoteLlmUrl);
+}
+
+// The dedicated model on a server of its own takes Spring AI's OpenAI connection. An application that uses it for its own
+// model keeps it: nothing is written and init says why.
+function refuseSharedOpenAiConnection(provider, project, dedicatedContext) {
+  const spec = isDedicatedProvider(provider) ? dedicatedContext.eligibility.tierSpec : null;
+  if (spec && spec.engine === 'vllm' && hostUsesOpenAi(project.hostConfigKeys)) {
+    throw initError('DEDICATED_OPENAI_IN_USE', 'init.error.dedicatedOpenAiInUse');
+  }
+}
+
+async function chooseProvider(opts, previous, interactive, dedicatedContext) {
+  const fromFlag = normalizeProvider(opts.provider);
+  const { eligibility } = dedicatedContext;
+  if (fromFlag) {
+    if (isDedicatedProvider(fromFlag) && (!eligibility || !eligibility.eligible)) {
+      throw initError('DEDICATED_HARDWARE_INELIGIBLE', 'init.error.dedicatedIneligible',
+        eligibility ? eligibility.summary : 'unknown', eligibility ? eligibility.recommendedSpec : 'NVIDIA GPU 8GB+ or RAM 16GB+');
+    }
+    if (isDedicatedProvider(fromFlag) && modelMissing(dedicatedContext)) {
+      throw initError('DEDICATED_MODEL_NOT_INSTALLED', 'init.error.dedicatedNotInstalled');
+    }
+    return fromFlag;
+  }
+  if (!interactive) {
+    const kept = previous || 'ollama';
+    if (isDedicatedProvider(kept) && (!eligibility || !eligibility.eligible)) {
+      throw initError('DEDICATED_HARDWARE_INELIGIBLE', 'init.error.dedicatedIneligible',
+        eligibility ? eligibility.summary : 'unknown', eligibility ? eligibility.recommendedSpec : 'NVIDIA GPU 8GB+ or RAM 16GB+');
+    }
+    if (isDedicatedProvider(kept) && modelMissing(dedicatedContext)) {
+      throw initError('DEDICATED_MODEL_NOT_INSTALLED', 'init.error.dedicatedNotInstalled');
+    }
+    return kept;
+  }
+  const missing = eligibility.eligible && modelMissing(dedicatedContext);
+  const usable = eligibility.eligible && !missing;
+  const contexaChoices = [
+    { name: t('init.prompt.provider.dedicated', eligibility.summary), value: 'dedicated',
+      blocked: missing ? t('init.prompt.provider.notInstalled')
+        : t('init.prompt.provider.dedicatedDisabled', eligibility.recommendedSpec) },
+    { name: t('init.prompt.provider.hybrid', eligibility.summary), value: 'hybrid',
+      blocked: missing ? t('init.prompt.provider.notInstalled')
+        : t('init.prompt.provider.hybridDisabled', eligibility.recommendedSpec) },
+  ];
+  const selectable = [
+    ...(usable ? contexaChoices.map(({ name, value }) => ({ name, value })) : []),
+    { name: t('init.prompt.provider.ollama'), value: 'ollama' },
+    { name: t('init.prompt.provider.openai'), value: 'openai' },
+    { name: t('init.prompt.provider.anthropic'), value: 'anthropic' },
+  ];
+  // A rawlist numbers only the selectable choices and does not draw a disabled reason, so a model this computer
+  // cannot run is shown as a line with its reason above the numbered list, and the default counts selectable choices.
+  const choices = usable
+    ? selectable
+    : [...contexaChoices.map(({ name, blocked }) => new inquirer.Separator(`${name} - ${blocked}`)), ...selectable];
+  const preferred = previous || (usable ? 'dedicated' : 'ollama');
+  const preferredIndex = selectable.findIndex(choice => choice.value === preferred);
   const { provider } = await inquirer.prompt([{
     type: 'rawlist',
     name: 'provider',
     message: t('init.prompt.provider'),
-    default: ['ollama', 'openai', 'anthropic'].indexOf(previous || 'ollama'),
-    choices: [
-      { name: t('init.prompt.provider.ollama'), value: 'ollama' },
-      { name: t('init.prompt.provider.openai'), value: 'openai' },
-      { name: t('init.prompt.provider.anthropic'), value: 'anthropic' },
-    ],
+    default: preferredIndex >= 0 ? preferredIndex : selectable.findIndex(choice => choice.value === 'ollama'),
+    choices,
   }]);
   return provider;
 }
@@ -324,7 +414,9 @@ function localProblemError(problem) {
   return error;
 }
 
-async function resolveLocalServices(opts, provider, interactive, securityMode) {
+async function resolveLocalServices(opts, provider, interactive, securityMode, dedicatedContext = null) {
+  const tierSpec = dedicatedContext && dedicatedContext.eligibility ? dedicatedContext.eligibility.tierSpec : null;
+  const remoteLlmUrl = dedicatedContext ? dedicatedContext.remoteLlmUrl : null;
   for (;;) {
     const external = opts.dbUrl ? {
       url: opts.dbUrl,
@@ -332,7 +424,11 @@ async function resolveLocalServices(opts, provider, interactive, securityMode) {
       password: null,
     } : null;
     const plan = await local.planLocalServices({
-      needOllama: usesOllama(provider),
+      needOllama: usesOllama(provider, tierSpec),
+      needOllamaCpu: usesCpuEmbeddingOllama(provider, tierSpec),
+      needVllm: usesLocalVllm(provider, tierSpec, remoteLlmUrl),
+      vllmTierSpec: tierSpec,
+      vllmAdapter: dedicatedContext ? dedicatedContext.model : null,
       needPostgres: !external,
       // Contexa's one-time codes need a mailbox: the second sign-in step of its console in both modes and of its
       // sign-in under FULL, the step-up of a CHALLENGE under SANDBOX.
@@ -374,10 +470,13 @@ async function resolveLocalServices(opts, provider, interactive, securityMode) {
   }
 }
 
-async function prepareLocalServices(plan, project, installRoot, provider, models) {
+async function prepareLocalServices(plan, project, installRoot, provider, models, dedicatedTierSpec = null) {
   const starting = (plan.postgres && plan.postgres.action !== 'reuse')
-    || (plan.ollama && plan.ollama.mode === 'docker' && plan.ollama.action !== 'reuse');
-  const spinner = step(starting ? t('init.step.startingServices') : t('init.step.checkingServices'));
+    || (plan.ollama && plan.ollama.mode === 'docker' && plan.ollama.action !== 'reuse')
+    || (plan.ollamaCpu && plan.ollamaCpu.action !== 'reuse')
+    || (plan.vllm && plan.vllm.action !== 'reuse');
+  const spinner = step(plan.bundle ? t('models.step.startingFromBundle')
+    : starting ? t('init.step.startingServices') : t('init.step.checkingServices'));
   let endpoints;
   try {
     endpoints = await local.startLocalServices(plan);
@@ -397,10 +496,24 @@ async function prepareLocalServices(plan, project, installRoot, provider, models
       throw error;
     }
   }
+  const ollamaTargets = [];
   if (endpoints.ollamaBaseUrl) {
-    const wanted = provider === 'ollama' ? [models.chat, models.embedding] : [models.embedding];
-    const missing = await local.missingModels(endpoints.ollamaBaseUrl, wanted);
-    const port = Number(new URL(endpoints.ollamaBaseUrl).port || 11434);
+    const needsChat = provider === 'ollama'
+      || (isDedicatedProvider(provider) && dedicatedTierSpec && dedicatedTierSpec.engine === 'ollama');
+    ollamaTargets.push({
+      baseUrl: endpoints.ollamaBaseUrl,
+      wanted: needsChat ? [models.chat, models.embedding] : [models.embedding],
+    });
+  }
+  if (endpoints.ollamaCpuBaseUrl) {
+    ollamaTargets.push({
+      baseUrl: endpoints.ollamaCpuBaseUrl,
+      wanted: [models.embedding],
+    });
+  }
+  for (const target of ollamaTargets) {
+    const missing = await local.missingModels(target.baseUrl, target.wanted);
+    const port = Number(new URL(target.baseUrl).port || 11434);
     for (const model of missing) {
       const label = t('init.step.model', model);
       const modelSpinner = step(label);
@@ -454,12 +567,33 @@ function printPlan(context) {
     services.postgres.port));
     out(t('init.plan.database'));
   }
+  if (context.newModel) out(t('models.plan.install', context.newModel.edition, context.newModel.from));
+  if (context.remoteLlmUrl) {
+    out(t('init.plan.vllmRemote', context.remoteLlmUrl));
+  } else if (services.vllm) {
+    if (services.vllm.action === 'create') {
+      out(services.bundle ? t('models.plan.serverFromBundle', services.vllm.baseUrl)
+        : t('init.plan.vllmCreate', services.vllm.baseUrl, services.vllm.tierSpec.approxDownloadGb));
+    } else if (services.vllm.action === 'replace') {
+      out(t('init.plan.vllmReplace', services.vllm.baseUrl));
+    } else if (services.vllm.action === 'start') {
+      out(t('init.plan.vllmStart', services.vllm.baseUrl));
+    } else {
+      out(t('init.plan.vllmReuse', services.vllm.baseUrl));
+    }
+  }
+  if (services.ollamaCpu) {
+    out(t(services.ollamaCpu.action === 'create' ? 'init.plan.ollamaCpuCreate' : 'init.plan.ollamaCpuReuse',
+      services.ollamaCpu.baseUrl));
+  }
   if (services.ollama) {
     out(t(services.ollama.mode === 'native' ? 'init.plan.ollamaNative'
       : services.ollama.action === 'create' ? 'init.plan.ollamaCreate'
         : services.ollama.action === 'start' ? 'init.plan.ollamaStart' : 'init.plan.ollamaReuse',
     services.ollama.baseUrl));
-    const wanted = provider === 'ollama' ? [models.chat, models.embedding] : [models.embedding];
+    const needsChat = provider === 'ollama'
+      || (isDedicatedProvider(provider) && context.dedicatedTierSpec && context.dedicatedTierSpec.engine === 'ollama');
+    const wanted = needsChat ? [models.chat, models.embedding] : [models.embedding];
     const toDownload = Array.isArray(context.missingModels) ? context.missingModels : wanted;
     if (toDownload.length === 0) {
       out(t('init.plan.modelsPresent', wanted.join(', ')));
@@ -483,12 +617,19 @@ function printPlan(context) {
 
 // --- 5. project changes ---------------------------------------------------------------------
 
-function aiProviderArtifacts(provider) {
+function aiProviderArtifacts(provider, dedicatedBaseUrl = null, hybridL2Provider = 'anthropic') {
+  if (provider === 'dedicated') {
+    return dedicatedBaseUrl ? ['openai', 'ollama'] : ['ollama'];
+  }
+  if (provider === 'hybrid') {
+    const l2 = hybridL2Provider === 'openai' ? 'openai' : 'anthropic';
+    return dedicatedBaseUrl ? ['openai', l2, 'ollama'] : ['ollama', l2];
+  }
   return provider === 'anthropic' ? ['anthropic', 'ollama'] : [provider];
 }
 
 async function applyProjectChanges(context) {
-  const { installRoot, project, mainClass, securityMode, configPlan, settings, provider } = context;
+  const { installRoot, project, mainClass, securityMode, configPlan, settings, provider, dedicatedBaseUrl } = context;
   const plannedFiles = [
     { filePath: project.buildFilePath, kind: 'build-file' },
     { filePath: configPlan.filePath, kind: 'contexa-config' },
@@ -511,7 +652,7 @@ async function applyProjectChanges(context) {
     const starterAdded = project.buildTool === 'maven'
       ? await injectMavenDep(project.buildFilePath, options)
       : await injectGradleDep(project.buildFilePath, options);
-    const aiAdded = await injectSpringAiDeps(project.buildFilePath, aiProviderArtifacts(provider), options);
+    const aiAdded = await injectSpringAiDeps(project.buildFilePath, aiProviderArtifacts(provider, dedicatedBaseUrl), options);
     const securityAdded = await injectSecurityStarter(project.buildFilePath, options);
     if (starterAdded || aiAdded || securityAdded) {
       await recordChange(installRoot, project.buildFilePath, { kind: 'build-file', reason: 'Contexa dependencies' }, MODE);
@@ -750,9 +891,21 @@ function printDone(context) {
     row('', t('init.done.ready.databaseLogin', database.username, database.password));
     row('', chalk.gray(t('init.done.ready.databaseNote')));
   }
-  if (provider === 'ollama') {
+  if (provider === 'ollama' || (isDedicatedProvider(provider) && !context.dedicatedBaseUrl)) {
     row('init.done.label.model', t('init.done.ready.modelOllama', ollamaUrl || 'http://127.0.0.1:11434', models.chat,
       models.embedding));
+  } else if (provider === 'dedicated') {
+    const l1Model = (context.dedicatedTierSpec && context.dedicatedTierSpec.l1ModelName) || DEDICATED_MODEL;
+    row('init.done.label.model', t('init.done.ready.modelDedicated',
+      context.dedicatedBaseUrl, l1Model, models.embedding, context.ollamaEmbeddingUrl || ollamaUrl || 'http://127.0.0.1:11434'));
+  } else if (provider === 'hybrid') {
+    const l1Model = (context.dedicatedTierSpec && context.dedicatedTierSpec.l1ModelName) || DEDICATED_MODEL;
+    const keyWhere = !apiKey || !apiKey.source ? '-'
+      : apiKey.source === 'environment' ? t('init.done.apiKey.env', apiKey.env)
+        : apiKey.source === 'application' ? t('init.done.apiKey.app')
+          : t('init.done.apiKey.file', credentialsPath());
+    row('init.done.label.model', t('init.done.ready.modelHybrid',
+      context.dedicatedBaseUrl, l1Model, keyWhere, models.embedding, context.ollamaEmbeddingUrl || ollamaUrl || 'http://127.0.0.1:11434'));
   } else {
     const keyWhere = !apiKey || !apiKey.source ? '-'
       : apiKey.source === 'environment' ? t('init.done.apiKey.env', apiKey.env)
@@ -830,17 +983,44 @@ async function executeInit(opts) {
   const securityModeChoice = resolveSecurityMode(project, modeChoice);
   const securityMode = securityModeChoice.securityMode;
 
-  let provider = await chooseProvider(opts, existing && existing.metadata && existing.metadata.provider, interactive);
-  let resolved = await resolveLocalServices(opts, provider, interactive, securityMode);
+  const previousProvider = existing && existing.metadata && existing.metadata.provider;
+  const serverReady = Boolean((await local.loadState()).vllm);
+  const dedicatedContext = resolveDedicatedContext(opts, installRoot, interactive, previousProvider, serverReady);
+  // The edition `contexa model install` is about to put in place (opts.model), or the one in use on this computer.
+  dedicatedContext.model = opts.model || await activeModel();
+  let provider = await chooseProvider(opts, existing && existing.metadata && existing.metadata.provider, interactive, dedicatedContext);
+  refuseSharedOpenAiConnection(provider, project, dedicatedContext);
+  let resolved = await resolveLocalServices(opts, provider, interactive, securityMode, dedicatedContext);
   if (resolved.switchProvider) {
     provider = resolved.switchProvider;
-    resolved = await resolveLocalServices(opts, provider, interactive, securityMode);
+    resolved = await resolveLocalServices(opts, provider, interactive, securityMode, dedicatedContext);
   }
   const { plan, external } = resolved;
   const apiKey = await ensureApiKey(provider, project, interactive);
   const administrator = await planAdministrator(project);
   const bootDefaultUser = await planBootDefaultUser(project, securityMode);
-  const models = ollamaModels();
+  const baseModels = ollamaModels();
+  const dedicatedTierSpec = isDedicatedProvider(provider) ? dedicatedContext.eligibility.tierSpec : null;
+  const reusesExistingDatabase = Boolean(external || (existing && existing.metadata && existing.metadata.database));
+  const resolvedEmbedding = (() => {
+    if (process.env.CONTEXA_OLLAMA_EMBEDDING_MODEL) return baseModels.embedding;
+    if (isDedicatedProvider(provider)) {
+      // The database keeps the embedding model it was filled with; installs that did not record one used mxbai.
+      if (reusesExistingDatabase) {
+        return (existing && existing.metadata && existing.metadata.embeddingModel) || DEFAULT_OLLAMA_EMBEDDING_MODEL;
+      }
+      return (dedicatedTierSpec && dedicatedTierSpec.embeddingModel) || DEFAULT_DEDICATED_EMBEDDING_MODEL;
+    }
+    return baseModels.embedding;
+  })();
+  const resolvedChat = (() => {
+    if (process.env.CONTEXA_OLLAMA_CHAT_MODEL) return baseModels.chat;
+    if (isDedicatedProvider(provider) && dedicatedTierSpec && dedicatedTierSpec.engine === 'ollama') {
+      return dedicatedTierSpec.chatModel || baseModels.chat;
+    }
+    return baseModels.chat;
+  })();
+  const models = { chat: resolvedChat, embedding: resolvedEmbedding };
 
   // Only the settings file Contexa wrote is its own: the application's file that got the import
   // line is recorded as changed too, but it stays the application's.
@@ -852,14 +1032,19 @@ async function executeInit(opts) {
   // Which models still have to be downloaded, when Ollama can already be asked.
   let missingModels = null;
   if (plan.ollama) {
-    const wanted = provider === 'ollama' ? [models.chat, models.embedding] : [models.embedding];
-    if (plan.ollama.action === 'create') missingModels = wanted;
+    const needsChat = provider === 'ollama'
+      || (isDedicatedProvider(provider) && dedicatedTierSpec && dedicatedTierSpec.engine === 'ollama');
+    const wanted = needsChat ? [models.chat, models.embedding] : [models.embedding];
+    if (plan.bundle) missingModels = [];
+    else if (plan.ollama.action === 'create') missingModels = wanted;
     else if (plan.ollama.action === 'reuse') missingModels = await local.missingModels(plan.ollama.baseUrl, wanted);
   }
 
   const context = {
     installRoot, project, mainClass, securityMode, securityModeChoice, configPlan, provider,
     services: plan, external, models, apiKey, missingModels, existing, administrator, bootDefaultUser,
+    dedicatedTierSpec, remoteLlmUrl: isDedicatedProvider(provider) ? dedicatedContext.remoteLlmUrl : null,
+    newModel: opts.model || null,
   };
   printPlan(context);
   if (interactive) {
@@ -873,12 +1058,20 @@ async function executeInit(opts) {
   }
   console.log('');
 
-  // Local services first: if they cannot be prepared, the project stays as it was.
-  const prepared = await prepareLocalServices(plan, project, installRoot, provider, models);
+  // Local services first: if they cannot be prepared, the project stays as it was. The model server reads its edition when
+  // it starts, so a new edition is put in place before it.
+  if (opts.model) await opts.model.place(plan.vllm);
+  const prepared = await prepareLocalServices(plan, project, installRoot, provider, models, dedicatedTierSpec);
   const database = external || prepared.database;
+  const dedicatedBaseUrl = isDedicatedProvider(provider)
+    ? (dedicatedContext.remoteLlmUrl || prepared.endpoints.vllmBaseUrl || null)
+    : null;
+  const ollamaEmbeddingUrl = prepared.endpoints.ollamaCpuBaseUrl || null;
   context.mailUi = prepared.endpoints.mail ? prepared.endpoints.mail.uiUrl : null;
   context.database = database;
   context.ollamaUrl = prepared.endpoints.ollamaBaseUrl || null;
+  context.ollamaEmbeddingUrl = ollamaEmbeddingUrl;
+  context.dedicatedBaseUrl = dedicatedBaseUrl;
   if (apiKey.source === 'entered') await saveCredential(apiKey.property, apiKey.value);
   if (administrator && !administrator.saved) await saveCredential(ADMIN_PASSWORD_PROPERTY, administrator.password);
   if (bootDefaultUser && !bootDefaultUser.saved) {
@@ -889,6 +1082,9 @@ async function executeInit(opts) {
     database,
     provider,
     ollamaBaseUrl: prepared.endpoints.ollamaBaseUrl,
+    ollamaEmbeddingBaseUrl: ollamaEmbeddingUrl,
+    dedicatedBaseUrl,
+    dedicatedTierSpec,
     mail: prepared.endpoints.mail,
     chatModel: models.chat,
     embeddingModel: models.embedding,
@@ -905,10 +1101,17 @@ async function executeInit(opts) {
     await applyProjectChanges(context);
     await recordInstallMetadata(installRoot, {
       provider,
+      dedicatedTier: dedicatedTierSpec ? dedicatedTierSpec.id : null,
+      embeddingModel: models.embedding,
       securityMode,
       configFile: relative(installRoot, configPlan.filePath),
       database: database ? { name: database.database || null, url: database.url, external: !!external } : null,
-      localServices: { postgres: !!plan.postgres, ollama: plan.ollama ? plan.ollama.mode : null },
+      localServices: {
+        postgres: !!plan.postgres,
+        ollama: plan.ollama ? plan.ollama.mode : null,
+        ollamaCpu: !!plan.ollamaCpu,
+        vllm: !!plan.vllm,
+      },
     }, MODE);
     await ensureStateIgnored(installRoot);
   } catch (error) {
@@ -925,8 +1128,12 @@ async function executeInit(opts) {
   }
 
   printDone(context);
-  if (interactive) await offerRun(context);
+  if (interactive && !opts.model) await offerRun(context);
   console.log('');
+  return { project };
 }
 
-module.exports = { executeInit, findApplication, checkProject, bootSupport, javaMajorVersion };
+module.exports = {
+  executeInit, findApplication, checkProject, bootSupport, javaMajorVersion, chooseProvider, resolveDedicatedContext,
+  localProblemError,
+};

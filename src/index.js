@@ -34,6 +34,7 @@ program
 
 require('./commands/init')(program);
 require('./commands/doctor')(program);
+require('./commands/model')(program);
 require('./commands/reset')(program);
 
 async function main() {

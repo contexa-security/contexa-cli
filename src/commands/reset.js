@@ -141,7 +141,7 @@ async function removeLegacyProjectStack(installRoot, manifest, audit) {
 
 async function offerServiceRemoval(opts, remaining, interactive) {
   const state = await local.loadState();
-  const hasServices = !!(state.postgres || (state.ollama && state.ollama.mode === 'docker'));
+  const hasServices = !!(state.postgres || (state.ollama && state.ollama.mode === 'docker') || state.ollamaCpu || state.vllm);
   if (!hasServices) return;
   if (remaining.length > 0) {
     if (opts.services) {

@@ -65,6 +65,14 @@ function localStatePath(sandbox) {
   return path.join(contexaHome(sandbox), 'local', 'state.json');
 }
 
+// An edition of the Contexa model as `contexa model install` leaves it, for commands that need one to be there.
+async function placeModelEdition(sandbox, edition = 'a1a1a1a1a1a1') {
+  const store = path.join(contexaHome(sandbox), 'models', 'contexa-l1');
+  await fs.outputJson(path.join(store, edition, 'model.json'), { schemaVersion: 1, edition, rank: 32, files: {} });
+  await fs.outputJson(path.join(store, 'active.json'), { current: edition, previous: null });
+  return edition;
+}
+
 function cliEnv(sandbox, overrides = {}) {
   const env = { ...process.env };
   for (const name of CLEARED) setVariable(env, name, undefined);
@@ -237,6 +245,7 @@ module.exports = {
   createSandbox,
   contexaHome,
   localStatePath,
+  placeModelEdition,
   cliEnv,
   setVariable,
   pathWithoutDocker,

@@ -68,7 +68,20 @@ async function planContexaConfig(projectDir, ownedPaths = new Set()) {
   };
 }
 
-function providerKey(provider) {
+// The dedicated model's served name, and the model of Layer 2 when the customer keeps a commercial one there.
+const DEDICATED_MODEL = 'contexa-l1';
+const HYBRID_L2_MODEL = '${CONTEXA_L2_MODEL:claude-sonnet-5-5}';
+
+// Whether the application already uses Spring AI's OpenAI connection. The dedicated model is reached through the same
+// connection, so setting it up would send the application's own calls to the dedicated model too.
+function hostUsesOpenAi(hostConfigKeys) {
+  return [...hostConfigKeys].some(key => key.startsWith('spring.ai.openai.'));
+}
+
+function providerKey(provider, hybridL2Provider = 'anthropic') {
+  if (provider === 'hybrid') {
+    return providerKey(hybridL2Provider === 'openai' ? 'openai' : 'anthropic');
+  }
   return provider === 'openai'
     ? { property: 'spring.ai.openai.api-key', env: 'OPENAI_API_KEY' }
     : provider === 'anthropic'
@@ -78,8 +91,12 @@ function providerKey(provider) {
 
 // The settings this installation needs, as a nested object.
 //   database: { url, username, password } with the values the local services use
-//   provider: 'ollama' | 'openai' | 'anthropic'
+//   provider: 'dedicated' | 'hybrid' | 'ollama' | 'openai' | 'anthropic'
 //   ollamaBaseUrl: when Ollama serves chat or embeddings
+//   ollamaEmbeddingBaseUrl: when a dedicated CPU-only Ollama container serves embeddings (8GB GPU tier)
+//   dedicatedBaseUrl: when a dedicated OpenAI-compatible sLLM (vLLM or --llm-url) serves security decisions
+//   dedicatedTierSpec: model-catalog tier specification for dedicated/hybrid
+//   hybridL2Provider: 'anthropic' | 'openai' when provider === 'hybrid'
 //   hostOwnsDatabase: the application has its own DataSource (true), has none (false), or it
 //     cannot be told from the files (null: a config server or a shared module may bring one)
 //   hostConfigKeys: leaf keys the application already sets (kebab-case)
@@ -92,6 +109,10 @@ function buildContexaSettings(options) {
     database,
     provider,
     ollamaBaseUrl,
+    ollamaEmbeddingBaseUrl = null,
+    dedicatedBaseUrl = null,
+    dedicatedTierSpec = null,
+    hybridL2Provider = 'anthropic',
     chatModel,
     embeddingModel,
     hostOwnsDatabase,
@@ -128,29 +149,89 @@ function buildContexaSettings(options) {
   }
   put('contexa.security.zerotrust.mode', 'SHADOW');
 
-  const chatPriority = provider === 'anthropic' ? 'anthropic,ollama' : provider;
-  const embeddingPriority = provider === 'openai' ? 'openai' : 'ollama';
-  put('contexa.llm.selection.chat.mode', 'dynamic-priority');
-  put('contexa.llm.selection.chat.priority', chatPriority);
-  put('contexa.llm.selection.embedding.mode', 'fixed');
-  put('contexa.llm.selection.embedding.priority', embeddingPriority);
-  // Spring AI 2 names the property without "options"; the older name is still read, so an application that set either
-  // has chosen its embedding model already.
-  if (embeddingPriority === 'openai' && !hostConfigKeys.has('spring.ai.openai.embedding.options.model')) {
-    put('spring.ai.openai.embedding.model', OPENAI_EMBEDDING_MODEL);
-  }
-  if (ollamaBaseUrl) {
-    put('contexa.llm.chat.ollama.base-url', `\${CONTEXA_OLLAMA_BASE_URL:${ollamaBaseUrl}}`);
-    put('contexa.llm.chat.ollama.model', chatModel);
-    put('contexa.llm.embedding.ollama.model', embeddingModel);
-    put('contexa.llm.model-capabilities.ollama.context-length', 8192);
-    if (provider === 'ollama') {
-      put('contexa.security.plane.llm-timeout.provider-call-timeout-ms', 120000);
-      put('contexa.security.tiered.layer1.timeout.llm-ms', 120000);
-      put('contexa.security.tiered.layer2.timeout-ms', 120000);
+  const isDedicated = provider === 'dedicated' || provider === 'hybrid';
+  const isDedicatedVllm = isDedicated && Boolean(dedicatedBaseUrl);
+  const resolvedHybridL2 = hybridL2Provider === 'openai' ? 'openai' : 'anthropic';
+
+  if (isDedicatedVllm) {
+    // The model server speaks the OpenAI API, so Contexa reaches it through Spring AI's OpenAI connection. These are the
+    // settings a running engine was measured with: each call carries temperature 0, a seed and the output schema, and the
+    // model's thinking stays off. An application that uses that connection itself is refused before (hostUsesOpenAi).
+    const spec = dedicatedTierSpec || {};
+    const l1Model = spec.l1ModelName || DEDICATED_MODEL;
+    const l2Model = provider === 'hybrid' ? HYBRID_L2_MODEL : spec.l2ModelName || l1Model;
+    const serverUrl = `\${CONTEXA_DEDICATED_LLM_URL:${dedicatedBaseUrl.replace(/\/v1$/, '')}}/v1`;
+    put('spring.ai.openai.base-url', serverUrl);
+    put('spring.ai.openai.api-key', '${CONTEXA_DEDICATED_LLM_API_KEY:contexa-local}');
+    put('spring.ai.openai.chat.options.model', l1Model);
+    put('contexa.llm.selection.chat.mode', 'dynamic-priority');
+    put('contexa.llm.selection.chat.priority', 'openai');
+    put('contexa.llm.selection.embedding.mode', 'fixed');
+    put('contexa.llm.selection.embedding.priority', 'ollama');
+    // Layer 1 judges every request; only what it answers with ESCALATE goes to Layer 2.
+    put('contexa.security.tiered.llm.layer1.model', l1Model);
+    put('contexa.security.tiered.llm.layer2.model', l2Model);
+    if (provider === 'hybrid') {
+      put('contexa.llm.bindings.chat.second-pass.bean-name', 'anthropicChatModel');
+      put('contexa.llm.bindings.chat.second-pass.provider', 'anthropic');
+      put('contexa.llm.bindings.chat.second-pass.model-id', HYBRID_L2_MODEL);
+      put('spring.ai.anthropic.chat.options.model', HYBRID_L2_MODEL);
+    }
+    // A model named here takes the seed. With it goes the reasoning effort, which vLLM reads as "turn thinking on".
+    put('contexa.llm.model-capabilities.openai.max-completion-token-patterns', 'contexa-.*');
+    put('contexa.security.tiered.layer1.open-ai-reasoning-effort', '');
+    put('contexa.security.tiered.layer2.open-ai-reasoning-effort', '');
+    if (spec.maxNumSeqs) {
+      put('contexa.llm.gate.servers.contexa-model.base-url', serverUrl);
+      put('contexa.llm.gate.servers.contexa-model.max-concurrent', spec.maxNumSeqs);
+      put('contexa.llm.gate.servers.contexa-model.one-model-at-a-time', false);
+    }
+    if (ollamaEmbeddingBaseUrl) {
+      put('contexa.llm.embedding.ollama.dedicated-runtime-enabled', true);
+      put('contexa.llm.embedding.ollama.base-url', `\${CONTEXA_OLLAMA_EMBEDDING_BASE_URL:${ollamaEmbeddingBaseUrl}}`);
+      put('contexa.llm.embedding.ollama.model', embeddingModel);
+    } else if (ollamaBaseUrl) {
+      put('contexa.llm.chat.ollama.base-url', `\${CONTEXA_OLLAMA_BASE_URL:${ollamaBaseUrl}}`);
+      put('contexa.llm.embedding.ollama.model', embeddingModel);
+    }
+  } else {
+    const chatPriority = provider === 'anthropic'
+      ? 'anthropic,ollama'
+      : provider === 'hybrid'
+        ? `ollama,${resolvedHybridL2}`
+        : provider === 'dedicated'
+          ? 'ollama'
+          : provider;
+    const embeddingPriority = provider === 'openai' ? 'openai' : 'ollama';
+    put('contexa.llm.selection.chat.mode', 'dynamic-priority');
+    put('contexa.llm.selection.chat.priority', chatPriority);
+    put('contexa.llm.selection.embedding.mode', 'fixed');
+    put('contexa.llm.selection.embedding.priority', embeddingPriority);
+    // Spring AI 2 names the property without "options"; the older name is still read, so an application that set either
+    // has chosen its embedding model already.
+    if (embeddingPriority === 'openai' && !hostConfigKeys.has('spring.ai.openai.embedding.options.model')) {
+      put('spring.ai.openai.embedding.model', OPENAI_EMBEDDING_MODEL);
+    }
+    if (ollamaBaseUrl) {
+      put('contexa.llm.chat.ollama.base-url', `\${CONTEXA_OLLAMA_BASE_URL:${ollamaBaseUrl}}`);
+      put('contexa.llm.chat.ollama.model', chatModel);
+      put('contexa.llm.embedding.ollama.model', embeddingModel);
+      put('contexa.llm.model-capabilities.ollama.context-length', 16384);
+      put('contexa.llm.model-capabilities.ollama.max-context-length', 16384);
+      put('contexa.llm.model-capabilities.ollama.disable-thinking-patterns', 'qwen3.*,contexa-guard.*');
+      if (provider === 'ollama' || isDedicated) {
+        put('contexa.security.plane.llm-timeout.provider-call-timeout-ms', 120000);
+        put('contexa.security.tiered.layer1.max-output-tokens', 512);
+        put('contexa.security.tiered.layer1.timeout.llm-ms', 120000);
+        put('contexa.security.tiered.layer2.timeout-ms', 120000);
+        if (dedicatedTierSpec && dedicatedTierSpec.cpuAsyncSafeTimeout) {
+          put('contexa.security.tiered.layer1.timeout.total-ms', 135000);
+          put('contexa.security.zerotrust.protectable.escalate-high-risk-async-to-sync', false);
+        }
+      }
     }
   }
-  const key = providerKey(provider);
+  const key = providerKey(provider, resolvedHybridL2);
   if (key) put(key.property, `\${${key.env}:}`);
   if (key || credentialsImport) put('spring.config.import', CREDENTIALS_IMPORT);
   if (bootDefaultUser) put('spring.security.user.name', 'user');
@@ -209,4 +290,6 @@ module.exports = {
   addConfigImport,
   writeContexaConfig,
   providerKey,
+  hostUsesOpenAi,
+  DEDICATED_MODEL,
 };

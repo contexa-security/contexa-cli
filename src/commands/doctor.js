@@ -65,6 +65,11 @@ function readPropertiesValue(file, dottedKey) {
   }
 }
 
+// The provider of the commercial model Layer 2 is bound to (hybrid), or null.
+function chatBinding(settingsFile, hostFiles) {
+  return configValue(settingsFile, hostFiles, 'contexa.llm.bindings.chat.second-pass.provider');
+}
+
 // The effective value of a key, looking where Spring would: Contexa's settings file first
 // (it has precedence), then the application's own files.
 function configValue(settingsFile, hostFiles, dottedKey) {
@@ -89,6 +94,25 @@ function tcpReachable(host, port, timeoutMs = 3000) {
 function parseJdbcUrl(url) {
   const match = String(url || '').match(/^jdbc:postgresql:\/\/([^:/?]+)(?::(\d+))?\/([^?]+)/);
   return match ? { host: match[1], port: Number(match[2] || 5432), database: match[3] } : null;
+}
+
+// Contexa's settings file of a project and the application's own files, in the order Spring takes them.
+// config/application.yml is Contexa's only when Contexa wrote it; an application that keeps its own file there has
+// Contexa's settings in application-contexa.yml. `notLoaded` is that file when nothing imports it.
+async function projectSettings(project) {
+  const configDirFile = path.join(project.projectDir, CONFIG_DIR_FILE);
+  const fallbackFile = path.join(project.projectDir, FALLBACK_FILE);
+  const hostFiles = project.applicationConfigPaths.filter(file => /application\.(?:yml|yaml|properties)$/.test(file))
+    .concat(project.configDirPaths || []);
+  if (isContexaSettings(await fs.readFile(configDirFile, 'utf8').catch(() => ''))) {
+    return { settingsFile: configDirFile, hostFiles, notLoaded: null };
+  }
+  if (!await fs.pathExists(fallbackFile)) return { settingsFile: null, hostFiles, notLoaded: null };
+  const imported = hostFiles.concat(
+    ['application.yml', 'application.yaml', 'application.properties']
+      .map(name => path.join(project.projectDir, 'src', 'main', 'resources', 'config', name)))
+    .some(file => fs.existsSync(file) && fs.readFileSync(file, 'utf8').includes(FALLBACK_IMPORT));
+  return imported ? { settingsFile: fallbackFile, hostFiles, notLoaded: null } : { settingsFile: null, hostFiles, notLoaded: fallbackFile };
 }
 
 async function runDoctor(opts) {
@@ -134,29 +158,10 @@ async function runDoctor(opts) {
     add('fail', 'Spring Security', t('doctor.security.missing'), t('doctor.security.fix'));
   }
 
-  // config/application.yml is Contexa's only when Contexa wrote it; an application that keeps its
-  // own file there has Contexa's settings in application-contexa.yml.
-  const configDirFile = path.join(project.projectDir, CONFIG_DIR_FILE);
-  const fallbackFile = path.join(project.projectDir, FALLBACK_FILE);
-  let settingsFile = null;
-  if (isContexaSettings(await fs.readFile(configDirFile, 'utf8').catch(() => ''))) settingsFile = configDirFile;
-  else if (await fs.pathExists(fallbackFile)) settingsFile = fallbackFile;
-  const hostFiles = project.applicationConfigPaths.filter(file => /application\.(?:yml|yaml|properties)$/.test(file))
-    .concat(project.configDirPaths || []);
-  if (settingsFile && settingsFile.endsWith('application-contexa.yml')) {
-    const imported = hostFiles.concat(
-      ['application.yml', 'application.yaml', 'application.properties']
-        .map(name => path.join(project.projectDir, 'src', 'main', 'resources', 'config', name)))
-      .some(file => fs.existsSync(file) && fs.readFileSync(file, 'utf8').includes(FALLBACK_IMPORT));
-    if (!imported) {
-      add('fail', t('doctor.settings'), t('doctor.settings.notLoaded', path.relative(dir, settingsFile)), t('doctor.runInit'));
-      settingsFile = null;
-    }
-  }
+  const { settingsFile, hostFiles, notLoaded } = await projectSettings(project);
   if (settingsFile) add('ok', t('doctor.settings'), path.relative(dir, settingsFile));
-  else if (!results.some(result => result.label === t('doctor.settings'))) {
-    add('warn', t('doctor.settings'), t('doctor.settings.none'), t('doctor.runInit'));
-  }
+  else if (notLoaded) add('fail', t('doctor.settings'), t('doctor.settings.notLoaded', path.relative(dir, notLoaded)), t('doctor.runInit'));
+  else add('warn', t('doctor.settings'), t('doctor.settings.none'), t('doctor.runInit'));
 
   const manifest = installRoot ? await loadManifest(installRoot, INSTALL_MODES.NORMAL).catch(() => null) : null;
   const metadata = (manifest && manifest.metadata) || {};
@@ -186,10 +191,60 @@ async function runDoctor(opts) {
   }
 
   // AI provider
-  const priority = (configValue(settingsFile, hostFiles, 'contexa.llm.selection.chat.priority') || metadata.provider || '').split(',')[0].trim();
-  const provider = ['ollama', 'openai', 'anthropic'].includes(priority) ? priority : null;
+  const chatPriorities = (configValue(settingsFile, hostFiles, 'contexa.llm.selection.chat.priority') || metadata.provider || '')
+    .split(',').map(item => item.trim()).filter(Boolean);
+  const priority = chatPriorities[0] || '';
+  // A dedicated model on a server of its own is reached through the OpenAI connection, so the priority alone does not
+  // tell it from OpenAI: its served name does.
+  const l1Model = configValue(settingsFile, hostFiles, 'contexa.security.tiered.llm.layer1.model');
+  const isDedicatedMode = priority === 'openai' && (l1Model || '').startsWith('contexa-');
+  const provider = isDedicatedMode
+    ? (chatBinding(settingsFile, hostFiles) ? 'hybrid' : 'dedicated')
+    : (['ollama', 'openai', 'anthropic'].includes(priority) ? priority : null);
   if (!provider) {
     add('warn', t('doctor.ai'), t('doctor.ai.unknown'));
+  } else if (isDedicatedMode) {
+    const dedicatedUrl = configValue(settingsFile, hostFiles, 'spring.ai.openai.base-url') || 'http://127.0.0.1:18100/v1';
+    const vllmList = await local.vllmModels(dedicatedUrl);
+    if (!vllmList) {
+      add('fail', t('doctor.dedicated'), t('doctor.dedicated.unreachable', dedicatedUrl), t('doctor.dedicated.fix'));
+    } else {
+      // In dedicated mode Layer 2 runs on the same server; hybrid sends Layer 2 to the cloud model.
+      const l2Model = provider === 'dedicated'
+        ? configValue(settingsFile, hostFiles, 'contexa.security.tiered.llm.layer2.model')
+        : null;
+      const missing = [l1Model, l2Model].filter(model => model && !vllmList.includes(model));
+      if (missing.length) {
+        add('fail', t('doctor.dedicated'), t('doctor.dedicated.models', missing.join(', ')), t('doctor.runInit'));
+      } else {
+        add('ok', t('doctor.dedicated'), `${dedicatedUrl} (${vllmList.join(', ')})`);
+      }
+    }
+    const dedicatedEmbedEnabled = configValue(settingsFile, hostFiles, 'contexa.llm.embedding.ollama.dedicated-runtime-enabled') === 'true';
+    const ollamaUrl = dedicatedEmbedEnabled
+      ? (configValue(settingsFile, hostFiles, 'contexa.llm.embedding.ollama.base-url') || local.NATIVE_OLLAMA_URL)
+      : (configValue(settingsFile, hostFiles, 'contexa.llm.chat.ollama.base-url') || local.NATIVE_OLLAMA_URL);
+    const embedModel = configValue(settingsFile, hostFiles, 'contexa.llm.embedding.ollama.model') || 'bge-m3';
+    const models = await local.ollamaModels(ollamaUrl);
+    if (!models) {
+      add('fail', 'Ollama', t('doctor.ollama.unreachable', ollamaUrl), t('doctor.ollama.fix'));
+    } else if (!local.hasModel(models, embedModel)) {
+      add('fail', 'Ollama', t('doctor.ollama.models', embedModel), t('doctor.runInit'));
+    } else {
+      add('ok', 'Ollama', `${ollamaUrl} (${embedModel})`);
+    }
+    if (provider === 'hybrid') {
+      const l2Provider = chatBinding(settingsFile, hostFiles);
+      const key = providerKey(l2Provider);
+      if (key) {
+        const configured = configValue(settingsFile, hostFiles, key.property);
+        if ((configured && !configured.includes('${')) || process.env[key.env] || await hasCredential(key.property)) {
+          add('ok', t('doctor.apiKey', l2Provider), t('doctor.apiKey.found'));
+        } else {
+          add('fail', t('doctor.apiKey', l2Provider), t('doctor.apiKey.missing'), t('doctor.apiKey.fix', key.env, credentialsPath()));
+        }
+      }
+    }
   } else {
     const needsOllama = provider === 'ollama' || provider === 'anthropic'
       || configValue(settingsFile, hostFiles, 'contexa.llm.selection.embedding.priority') === 'ollama';
@@ -249,5 +304,8 @@ module.exports = function registerDoctorCommand(program) {
 };
 module.exports.runDoctor = runDoctor;
 module.exports.findInstallRoot = findInstallRoot;
+module.exports.projectSettings = projectSettings;
+module.exports.configValue = configValue;
+module.exports.print = print;
 module.exports.resolvePlaceholder = resolvePlaceholder;
 module.exports.parseJdbcUrl = parseJdbcUrl;
