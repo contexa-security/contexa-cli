@@ -129,7 +129,8 @@ Everything is asked interactively; options are for scripts and CI.
 
 | Option | Meaning |
 |---|---|
-| `--provider <ollama\|openai\|anthropic>` | AI model provider (default `ollama`) |
+| `--provider <ollama\|openai\|anthropic\|dedicated\|hybrid>` | AI model provider (default `ollama`). `dedicated` is [the Contexa model on your own computer](#the-contexa-model-on-your-own-computer); `hybrid` adds a cloud model for the second look |
+| `--llm-url <url>` | A Contexa model server you already run (`http://host:18100`); this computer then needs no graphics card |
 | `--mode <sandbox\|full>` | Security mode: `sandbox` (default, Contexa kept apart from your application) or `full` (Contexa is your application's main security). Without it the CLI uses `sandbox`, except `full` for the sample application it creates in an empty folder |
 | `--ownership <host\|contexa>` | Former name of `--mode`, still accepted: `host` = `sandbox`, `contexa` = `full`. Given together with `--mode`, the two must agree |
 | `--yes` | Do not ask; use the defaults |
@@ -140,6 +141,56 @@ Everything is asked interactively; options are for scripts and CI.
 
 API keys for OpenAI and Anthropic come from `OPENAI_API_KEY` / `ANTHROPIC_API_KEY`, or are asked
 for and kept in `~/.contexa/credentials.properties` — never in your project.
+
+---
+
+## The Contexa model on your own computer
+
+`contexa model` runs the model that makes Contexa's decisions on your own graphics card instead of
+calling an outside service. A project set up with `contexa init --provider hybrid` still asks a cloud
+model for the second look, and only for that. The model is a LoRA adapter for `Qwen/Qwen3-4B-Instruct-2507`, served by vLLM in
+Docker.
+
+```bash
+cd your-spring-boot-project
+contexa model install   # downloads, checks and starts everything, and sets this project up with it
+contexa model verify    # checks the files, the server, this project's settings and one request
+```
+
+| It needs | |
+|---|---|
+| Graphics card | NVIDIA with 8 GB of memory or more, and its driver |
+| Docker | with Compose version 2, able to use the graphics card (Docker Desktop on Windows brings this; on Linux it is the NVIDIA Container Toolkit) |
+| Memory for Docker | 12 GB |
+| Free disk space | 36 GB |
+
+If something is missing, `contexa model install` names it and changes nothing. Every model file is
+compared with its sha256 before it is used. If a step fails, the edition that was in use before is in
+use again.
+
+`contexa model verify` shows that the model answers and in what form, not how good its decisions are.
+Watch your own application in SHADOW, where decisions are recorded and nobody is stopped, before you
+turn ENFORCE on. `contexa model status` shows which of the two the project's files set.
+
+| Command | What it does |
+|---|---|
+| `contexa model install --adapter <folder>` | Installs a model you have on this computer (`adapter_config.json`, `adapter_model.safetensors`) |
+| `contexa model status` | Shows the edition in use, the previous one, the server and the Zero Trust mode; changes nothing |
+| `contexa model rollback` | Puts the previous edition back in use |
+| `contexa model bundle --out <folder>` | Puts everything the installation needs into a new or empty folder |
+| `contexa model publish --repo <owner/name> --card <file>` | Uploads the model with its model card to your Hugging Face repository; the token comes from `HF_TOKEN` or from your Hugging Face sign-in on this computer |
+
+### Without the internet
+
+1. On a computer with the internet and a graphics card like the other one, install the model and run
+   `contexa model bundle --out <folder>`. Write down the sha256 it prints.
+2. Copy the folder and the `contexa` program to the computer without the internet. Docker and the
+   driver of the graphics card have to be there already.
+3. In the project folder there, run `contexa model install --offline <folder>`. It prints the same
+   sha256; compare the two.
+
+The bundle does not hold the Java libraries: the project's build gets them from a repository of your
+company.
 
 ---
 
