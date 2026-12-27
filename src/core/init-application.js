@@ -57,6 +57,7 @@ const {
   providerKey,
   OPENAI_EMBEDDING_MODEL,
 } = require('./injector/config');
+const { configValue, projectSettings } = require('./project-settings');
 const {
   APPROXIMATE_MODEL_SIZE_GB,
   DEFAULT_DEDICATED_EMBEDDING_MODEL,
@@ -299,20 +300,31 @@ function modelProblem(dedicatedContext) {
 
 // The dedicated model on a server of its own takes Spring AI's OpenAI connection. An application that uses it for its own
 // model keeps it: nothing is written and init says why.
-function refuseSharedOpenAiConnection(provider, project, dedicatedContext) {
+function refuseSharedOpenAiConnection(provider, dedicatedContext) {
   const spec = isDedicatedProvider(provider) ? dedicatedContext.eligibility.tierSpec : null;
-  if (spec && spec.engine === 'vllm' && hostUsesOpenAi(project.hostConfigKeys)) {
+  if (spec && spec.engine === 'vllm' && dedicatedContext.openAiInUse) {
     throw initError('DEDICATED_OPENAI_IN_USE', 'init.error.dedicatedOpenAiInUse');
   }
 }
 
+// Whether the application's own files use Spring AI's OpenAI connection for a model of the application. A connection that names
+// the Contexa model is the one contexa sets up, written by hand.
+function openAiInUse(project, hostFiles) {
+  if (!hostUsesOpenAi(project.hostConfigKeys)) return false;
+  return !['spring.ai.openai.chat.options.model', 'spring.ai.openai.chat.model']
+    .some(key => configValue(null, hostFiles, key) === DEDICATED_MODEL);
+}
+
 // The model that decides runs on a graphics card or somewhere else, never on the processor of this computer. A project that was set
-// up with Ollama before keeps it, and is told how slow that is.
+// up with Ollama before keeps it, and is told how slow that is. Without a question a new project gets the Contexa model when this
+// computer has it (or --llm-url names a server of it), and a general model in Ollama otherwise.
 async function chooseProvider(opts, previous, interactive, dedicatedContext) {
   const { hardware, eligibility } = dedicatedContext;
   const problem = eligibility && eligibility.eligible ? modelProblem(dedicatedContext) : null;
   const ollamaDecides = previous === 'ollama' || Boolean(hardware && graphicsForDecisions(hardware));
-  const asked = normalizeProvider(opts.provider) || (interactive ? null : previous || 'ollama');
+  const dedicatedReady = Boolean(eligibility && eligibility.eligible) && !problem && !dedicatedContext.openAiInUse;
+  const asked = normalizeProvider(opts.provider)
+    || (interactive ? null : previous || (dedicatedReady ? 'dedicated' : 'ollama'));
   if (asked) {
     if (isDedicatedProvider(asked) && !eligibility.eligible) {
       throw initError('DEDICATED_HARDWARE_INELIGIBLE', 'init.error.dedicatedIneligible', eligibility.summary, eligibility.recommendedSpec);
@@ -866,6 +878,10 @@ function printDone(context) {
   const row = (labelKey, text) => console.log(`    ${chalk.white(t(labelKey).padEnd(12))}${text}`);
   const address = 'http://localhost:8080';
   const label = { ollama: 'Ollama', openai: 'OpenAI', anthropic: 'Anthropic' }[provider] || provider;
+  const saved = key => configValue(context.saved.settingsFile, context.saved.hostFiles, key);
+  // The sample accounts: of the sample application made just now, and of any application that turns them on.
+  const sampleAccounts = project.createdSample
+    || (saved('contexa.iam.seed.accounts.enabled') === 'true' && !saved('contexa.iam.seed.admin.password'));
 
   console.log(chalk.green(`\n  ${t('init.done.title')}`));
 
@@ -895,9 +911,9 @@ function printDone(context) {
   if (runDir !== '.') console.log(chalk.cyan(`         cd ${runDir}`));
   for (const line of runCommandText(project).split('\n')) console.log(chalk.cyan(`         ${line}`));
   if (securityMode === 'full') {
-    if (project.createdSample || administrator) {
+    if (sampleAccounts || administrator) {
       step(t('init.done.step.console', `${address}/contexa/admin`, address));
-      if (project.createdSample) {
+      if (sampleAccounts) {
         step(t('init.done.step.signInSample'));
       } else {
         step(t('init.done.step.signInAdmin', administrator.username, administrator.password, credentialsPath()));
@@ -912,9 +928,9 @@ function printDone(context) {
     } else if (!project.createdSample) {
       step(t('init.done.step.signInOwn'));
     }
-    if (project.createdSample || administrator) {
+    if (sampleAccounts || administrator) {
       step(t('init.done.step.console', `${address}/contexa/admin`, address));
-      if (project.createdSample) {
+      if (sampleAccounts) {
         step(t('init.done.step.signInSample'));
       } else {
         step(t('init.done.step.signInAdminHost', administrator.username, administrator.password, credentialsPath()));
@@ -960,8 +976,12 @@ function printDone(context) {
         ollamaUrl || 'http://127.0.0.1:11434'));
     }
   }
+  if (context.dedicatedNext) row('', chalk.yellow(t('init.done.ready.dedicatedNext')));
   if (mailUi) row('init.done.label.inbox', t('init.done.ready.inbox', mailUi));
-  row('init.done.label.mode', t('init.done.mode'));
+  // ENFORCE is what the engine does when no file sets a mode.
+  const mode = (saved('contexa.security.zerotrust.mode') || 'ENFORCE').toUpperCase();
+  row('init.done.label.mode', mode === 'SHADOW' ? t('init.done.mode')
+    : t(mode === 'ENFORCE' ? 'init.done.mode.enforce' : 'init.done.mode.other', mode));
   row('init.done.label.sign', t(securityMode === 'full' ? 'init.done.signInContexa' : 'init.done.signInApp'));
   if (administrator || bootDefaultUser || (apiKey && ['entered', 'saved'].includes(apiKey.source))) {
     row('init.done.label.passwords', t('init.done.ready.passwords', credentialsPath()));
@@ -1009,10 +1029,11 @@ async function executeInit(opts) {
     console.log(chalk.yellow(`  ! ${t('ownership.alias', modeChoice.alias.from, modeChoice.alias.to)}`));
   }
 
-  const contextFor = async (dir, previous) => ({
+  const contextFor = async (dir, previous, project = null) => ({
     ...resolveDedicatedContext(opts, dir, interactive, previous, Boolean((await local.loadState()).vllm)),
     // The edition `contexa model install` is about to put in place (opts.model), or the one in use on this computer.
     model: opts.model || await activeModel(),
+    openAiInUse: Boolean(project) && openAiInUse(project, (await projectSettings(project)).hostFiles),
   });
   // A model that was named, or that a script takes by default, is refused before the sample application is made.
   const beforeSample = async target => {
@@ -1035,9 +1056,9 @@ async function executeInit(opts) {
   const securityMode = securityModeChoice.securityMode;
 
   const previousProvider = existing && existing.metadata && existing.metadata.provider;
-  const dedicatedContext = await contextFor(installRoot, previousProvider);
+  const dedicatedContext = await contextFor(installRoot, previousProvider, project);
   let provider = await chooseProvider(opts, previousProvider, interactive, dedicatedContext);
-  refuseSharedOpenAiConnection(provider, project, dedicatedContext);
+  refuseSharedOpenAiConnection(provider, dedicatedContext);
   let resolved = await resolveLocalServices(opts, provider, interactive, previousProvider, dedicatedContext);
   if (resolved.switchProvider) {
     provider = resolved.switchProvider;
@@ -1091,6 +1112,9 @@ async function executeInit(opts) {
     services: plan, external, models, apiKey, missingModels, existing, administrator, bootDefaultUser,
     dedicatedTierSpec, remoteLlmUrl: isDedicatedProvider(provider) ? dedicatedContext.remoteLlmUrl : null,
     newModel: opts.model || null, slow,
+    // This computer could run the Contexa model, and only the model is not there yet.
+    dedicatedNext: provider === 'ollama' && Boolean(dedicatedContext.eligibility && dedicatedContext.eligibility.eligible)
+      && modelProblem(dedicatedContext) === MODEL_NOT_INSTALLED && !dedicatedContext.openAiInUse,
   };
   printPlan(context);
   if (interactive) {
@@ -1173,6 +1197,8 @@ async function executeInit(opts) {
     await local.registerProject(installRoot, { database: database && database.database, provider });
   }
 
+  // What the files say now: contexa overwrites neither a setting of the application nor a settings file edited by hand.
+  context.saved = await projectSettings(project);
   printDone(context);
   if (interactive && !opts.model) await offerRun(context);
   console.log('');

@@ -115,6 +115,34 @@ test('a Mac is offered the dedicated model only when the file for it is installe
   assert.deepEqual(await snapshotDirectory(project), before);
 });
 
+test('init --yes takes the Contexa model where it is installed, and otherwise names the command that installs it', async t => {
+  const sandbox = await createSandbox('ctxa-dedicated-default-');
+  t.after(() => fs.remove(sandbox.root));
+  const env = cliEnv(sandbox);
+  const settings = async project => yaml.load(await fs.readFile(path.join(project, CONFIG_FILE), 'utf8'));
+
+  const before = await createGradleProject(sandbox.root, 'before-app');
+  const general = runCliSync(['init', '--yes', '--dir', before], { env });
+  assert.equal(general.code, 0, general.output);
+  assert.equal((await settings(before)).contexa.llm.selection.chat.priority, 'ollama');
+  assert.match(general.stdout, /can run the model Contexa publishes.*contexa model install/);
+
+  await placeModelEdition(sandbox);
+  const after = await createGradleProject(sandbox.root, 'after-app');
+  const dedicated = runCliSync(['init', '--yes', '--dir', after], { env });
+  assert.equal(dedicated.code, 0, dedicated.output);
+  assert.equal((await settings(after)).contexa.security.tiered.llm.layer1.model, 'contexa-l1');
+  assert.doesNotMatch(dedicated.stdout, /contexa model install/);
+
+  // A project keeps the model it was set up with, and an application that uses the OpenAI connection keeps that.
+  assert.equal(runCliSync(['init', '--yes', '--dir', before], { env }).code, 0);
+  assert.equal((await settings(before)).contexa.llm.selection.chat.priority, 'ollama');
+  const own = await createGradleProject(sandbox.root, 'own-openai-app', { yml: 'spring:\n  ai:\n    openai:\n      api-key: own\n' });
+  const kept = runCliSync(['init', '--yes', '--dir', own], { env });
+  assert.equal(kept.code, 0, kept.output);
+  assert.equal((await settings(own)).contexa.llm.selection.chat.priority, 'ollama');
+});
+
 test('a project set up with the dedicated model: init --yes again keeps it, and stops unchanged on a computer that no longer meets it', async t => {
   const sandbox = await createSandbox('ctxa-dedicated-again-');
   t.after(() => fs.remove(sandbox.root));

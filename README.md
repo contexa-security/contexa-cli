@@ -131,7 +131,7 @@ Everything is asked interactively; options are for scripts and CI.
 
 | Option | Meaning |
 |---|---|
-| `--provider <ollama\|openai\|anthropic\|dedicated\|hybrid>` | AI model provider. Without this option a script gets `ollama` on a computer with a graphics card for it, and is asked to name another one on a computer without. What Contexa reads about a request to decide on it is sent to OpenAI or Anthropic when you choose one of them. `dedicated` is [the Contexa model on your own computer](#the-contexa-model-on-your-own-computer); `hybrid` adds a cloud model for the second look |
+| `--provider <ollama\|openai\|anthropic\|dedicated\|hybrid>` | AI model provider. Without this option a script gets the model the project was set up with, else `dedicated` where the Contexa model is installed (or `--llm-url` names its server), else `ollama` on a computer with a graphics card for it, and is asked to name another one on a computer without. What Contexa reads about a request to decide on it is sent to OpenAI or Anthropic when you choose one of them. `dedicated` is [the Contexa model on your own computer](#the-contexa-model-on-your-own-computer); `hybrid` adds a cloud model for the second look |
 | `--llm-url <url>` | A Contexa model server you already run (`http://host:18100`); this computer then needs no graphics card |
 | `--mode <sandbox\|full>` | Security mode: `sandbox` (default, Contexa kept apart from your application) or `full` (Contexa is your application's main security). Without it the CLI uses `sandbox`, except `full` for the sample application it creates in an empty folder |
 | `--ownership <host\|contexa>` | Former name of `--mode`, still accepted: `host` = `sandbox`, `contexa` = `full`. Given together with `--mode`, the two must agree |
