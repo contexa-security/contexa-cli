@@ -7,15 +7,13 @@ const chalk = require('chalk');
 const fs = require('fs-extra');
 const net = require('net');
 const path = require('path');
-const yaml = require('js-yaml');
 const { t } = require('../core/i18n');
 const releaseManifest = require('../../release-manifest.json');
 const { detectSpringProject } = require('../core/detector');
 const { bootSupport, javaMajorVersion } = require('../core/init-application');
 const { INSTALL_MODES, loadManifest, manifestPath } = require('../core/manifest');
-const {
-  CONFIG_DIR_FILE, FALLBACK_FILE, FALLBACK_IMPORT, isContexaSettings, providerKey,
-} = require('../core/injector/config');
+const { DEDICATED_MODEL, providerKey } = require('../core/injector/config');
+const { configSource, configValue, embeddingServer, projectSettings, resolvePlaceholder } = require('../core/project-settings');
 const { hasCredential, credentialsPath } = require('../core/credentials');
 const local = require('../core/local-infra');
 const { runCommandText } = require('../core/build-tool');
@@ -33,52 +31,9 @@ async function findInstallRoot(dir) {
   return null;
 }
 
-function resolvePlaceholder(value, environment = process.env) {
-  if (typeof value !== 'string') return value;
-  return value.replace(/\$\{([A-Za-z0-9_.-]+)(?::([^}]*))?\}/g, (match, name, fallback) => {
-    if (environment[name] !== undefined && environment[name] !== '') return environment[name];
-    return fallback === undefined ? match : fallback;
-  });
-}
-
-function readYamlValue(file, dottedKey) {
-  try {
-    for (const document of yaml.loadAll(fs.readFileSync(file, 'utf8'))) {
-      let node = document;
-      for (const part of dottedKey.split('.')) {
-        if (!node || typeof node !== 'object') { node = undefined; break; }
-        node = node[part];
-      }
-      if (node !== undefined && node !== null && typeof node !== 'object') return String(node);
-    }
-  } catch { /* unreadable: reported by the settings check */ }
-  return null;
-}
-
-function readPropertiesValue(file, dottedKey) {
-  try {
-    const match = fs.readFileSync(file, 'utf8').match(
-      new RegExp(`^\\s*${dottedKey.replace(/[.-]/g, '\\$&')}\\s*[=:]\\s*(.*)$`, 'm'));
-    return match ? match[1].trim() : null;
-  } catch {
-    return null;
-  }
-}
-
 // The provider of the commercial model Layer 2 is bound to (hybrid), or null.
 function chatBinding(settingsFile, hostFiles) {
   return configValue(settingsFile, hostFiles, 'contexa.llm.bindings.chat.second-pass.provider');
-}
-
-// The effective value of a key, looking where Spring would: Contexa's settings file first
-// (it has precedence), then the application's own files.
-function configValue(settingsFile, hostFiles, dottedKey) {
-  const candidates = [settingsFile, ...hostFiles].filter(Boolean);
-  for (const file of candidates) {
-    const value = file.endsWith('.properties') ? readPropertiesValue(file, dottedKey) : readYamlValue(file, dottedKey);
-    if (value !== null) return resolvePlaceholder(value);
-  }
-  return null;
 }
 
 function tcpReachable(host, port, timeoutMs = 3000) {
@@ -94,25 +49,6 @@ function tcpReachable(host, port, timeoutMs = 3000) {
 function parseJdbcUrl(url) {
   const match = String(url || '').match(/^jdbc:postgresql:\/\/([^:/?]+)(?::(\d+))?\/([^?]+)/);
   return match ? { host: match[1], port: Number(match[2] || 5432), database: match[3] } : null;
-}
-
-// Contexa's settings file of a project and the application's own files, in the order Spring takes them.
-// config/application.yml is Contexa's only when Contexa wrote it; an application that keeps its own file there has
-// Contexa's settings in application-contexa.yml. `notLoaded` is that file when nothing imports it.
-async function projectSettings(project) {
-  const configDirFile = path.join(project.projectDir, CONFIG_DIR_FILE);
-  const fallbackFile = path.join(project.projectDir, FALLBACK_FILE);
-  const hostFiles = project.applicationConfigPaths.filter(file => /application\.(?:yml|yaml|properties)$/.test(file))
-    .concat(project.configDirPaths || []);
-  if (isContexaSettings(await fs.readFile(configDirFile, 'utf8').catch(() => ''))) {
-    return { settingsFile: configDirFile, hostFiles, notLoaded: null };
-  }
-  if (!await fs.pathExists(fallbackFile)) return { settingsFile: null, hostFiles, notLoaded: null };
-  const imported = hostFiles.concat(
-    ['application.yml', 'application.yaml', 'application.properties']
-      .map(name => path.join(project.projectDir, 'src', 'main', 'resources', 'config', name)))
-    .some(file => fs.existsSync(file) && fs.readFileSync(file, 'utf8').includes(FALLBACK_IMPORT));
-  return imported ? { settingsFile: fallbackFile, hostFiles, notLoaded: null } : { settingsFile: null, hostFiles, notLoaded: fallbackFile };
 }
 
 async function runDoctor(opts) {
@@ -201,6 +137,15 @@ async function runDoctor(opts) {
   const provider = isDedicatedMode
     ? (chatBinding(settingsFile, hostFiles) ? 'hybrid' : 'dedicated')
     : (['ollama', 'openai', 'anthropic'].includes(priority) ? priority : null);
+  // A model the application names itself is not downloaded by init: the way out is that server, or the line that names it.
+  const missingModelFix = (key, model) => (configValue(settingsFile, [], key) === null && configValue(null, hostFiles, key) !== null
+    ? t('doctor.ollama.ownModel', model, key, configSource({ settingsFile, hostFiles }, key)) : t('doctor.runInit'));
+  // The Contexa model is named, but the application's own setting sends the decisions to another one.
+  if (!isDedicatedMode && l1Model === DEDICATED_MODEL && configValue(settingsFile, hostFiles, 'spring.ai.openai.base-url')) {
+    const key = 'contexa.llm.selection.chat.priority';
+    add('fail', t('doctor.dedicated'), t('models.project.otherValue', key, chatPriorities.join(',') || '-',
+      configSource({ settingsFile, hostFiles }, key) || '-', 'openai'), t('doctor.dedicated.priority', key));
+  }
   if (!provider) {
     add('warn', t('doctor.ai'), t('doctor.ai.unknown'));
   } else if (isDedicatedMode) {
@@ -220,16 +165,13 @@ async function runDoctor(opts) {
         add('ok', t('doctor.dedicated'), `${dedicatedUrl} (${vllmList.join(', ')})`);
       }
     }
-    const dedicatedEmbedEnabled = configValue(settingsFile, hostFiles, 'contexa.llm.embedding.ollama.dedicated-runtime-enabled') === 'true';
-    const ollamaUrl = dedicatedEmbedEnabled
-      ? (configValue(settingsFile, hostFiles, 'contexa.llm.embedding.ollama.base-url') || local.NATIVE_OLLAMA_URL)
-      : (configValue(settingsFile, hostFiles, 'contexa.llm.chat.ollama.base-url') || local.NATIVE_OLLAMA_URL);
+    const ollamaUrl = embeddingServer({ settingsFile, hostFiles });
     const embedModel = configValue(settingsFile, hostFiles, 'contexa.llm.embedding.ollama.model') || 'bge-m3';
     const models = await local.ollamaModels(ollamaUrl);
     if (!models) {
       add('fail', 'Ollama', t('doctor.ollama.unreachable', ollamaUrl), t('doctor.ollama.fix'));
     } else if (!local.hasModel(models, embedModel)) {
-      add('fail', 'Ollama', t('doctor.ollama.models', embedModel), t('doctor.runInit'));
+      add('fail', 'Ollama', t('doctor.ollama.models', embedModel), missingModelFix('contexa.llm.embedding.ollama.model', embedModel));
     } else {
       add('ok', 'Ollama', `${ollamaUrl} (${embedModel})`);
     }

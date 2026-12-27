@@ -275,6 +275,52 @@ test('install stops unchanged when the application uses the OpenAI connection it
   assert.deepEqual(await snapshotDirectory(sandbox.root), before, 'no model placed, no project file changed, no sample application made');
 });
 
+test('install tells which setting of the application keeps the decisions away from the model, and is satisfied once it is changed', async t => {
+  const own = (priority, embedding) => [
+    'contexa:', '  iam:', '    seed:', '      accounts:', '        enabled: true',
+    '  security:', '    zerotrust:', '      mode: ENFORCE',
+    '  llm:', '    selection:', '      chat:', `        priority: ${priority}`, '      embedding:', '        priority: ollama',
+    '    embedding:', '      ollama:', `        model: ${embedding}`, '',
+  ].join('\n');
+  const { sandbox, project } = await newProject(t, 'own-settings-app', { yml: own('ollama', 'mxbai-embed-large') });
+  const folder = await adapterFolder(sandbox, 'one');
+  const embeddings = await listen(t, (request, response) => {
+    response.setHeader('content-type', 'application/json');
+    response.end(JSON.stringify({ models: [{ name: 'bge-m3:latest' }] }));
+  });
+  const env = { CONTEXA_OLLAMA_EMBEDDING_BASE_URL: embeddings.url };
+  const runInstall = () => runCli(['model', 'install', '--yes', '--adapter', folder, '--dir', project], { env: gpuEnv(sandbox, env) });
+
+  const first = await runInstall();
+  assert.equal(first.code, 1, first.output);
+  assert.match(first.stdout, /does not use it yet: contexa\.llm\.selection\.chat\.priority is ollama in application\.yml; the Contexa model needs openai/);
+  assert.match(first.stdout, /does not have the embedding model mxbai-embed-large \(contexa\.llm\.embedding\.ollama\.model in application\.yml\); it has bge-m3/);
+  assert.match(first.stdout, /ENFORCE mode, as this application's settings say/, 'the mode of the application, not the one contexa sets');
+  assert.doesNotMatch(first.stdout, /SHADOW mode/);
+  assert.match(first.stdout, /user admin, password 1111/, 'the sample accounts the application turns on');
+  const doctor = await runCli(['doctor', '--dir', project], { env: gpuEnv(sandbox, env) });
+  assert.match(doctor.stdout, /priority is ollama in application\.yml; the Contexa model needs openai/, doctor.output);
+  assert.match(doctor.stdout, /-> Change contexa\.llm\.selection\.chat\.priority there/);
+
+  await fs.writeFile(path.join(project, 'src', 'main', 'resources', 'application.yml'), own('openai', 'bge-m3'));
+  const second = await runInstall();
+  assert.equal(second.code, 0, second.output);
+  assert.doesNotMatch(second.stdout, /does not use it yet/);
+});
+
+test('an application that names the Contexa model in its own files is set up, not refused as one that uses OpenAI', async t => {
+  const { sandbox, project } = await newProject(t, 'by-hand-app', {
+    yml: [
+      'spring:', '  ai:', '    openai:', '      base-url: http://127.0.0.1:18100/v1', '      api-key: contexa-local',
+      '      chat:', '        options:', '          model: contexa-l1',
+      'contexa:', '  llm:', '    selection:', '      chat:', '        priority: openai',
+      '  security:', '    tiered:', '      llm:', '        layer1:', '          model: contexa-l1', '',
+    ].join('\n'),
+  });
+  const result = install(sandbox, project, await adapterFolder(sandbox, 'one'));
+  assert.equal(result.code, 0, result.output);
+});
+
 test('init with the dedicated model stops unchanged while no edition is installed, and uses the installed one afterwards', async t => {
   const { sandbox, project } = await newProject(t);
   const init = () => runCliSync(['init', '--yes', '--provider', 'dedicated', '--dir', project], { env: gpuEnv(sandbox) });

@@ -29,7 +29,8 @@ const { INSTALL_MODES, loadManifest } = require('../core/manifest');
 const local = require('../core/local-infra');
 const { bundleSource, checkBundle, createBundle, openBundle } = require('../core/model-bundle');
 const store = require('../core/model-store');
-const { configValue, findInstallRoot, print, projectSettings } = require('./doctor');
+const { configValue, modelSettingProblems, projectSettings } = require('../core/project-settings');
+const { findInstallRoot, print } = require('./doctor');
 
 // What the engine waits for one call to a model.
 const ANSWER_TIMEOUT_MS = 60000;
@@ -189,15 +190,6 @@ async function undoInstall({ before, server, edition }) {
 
 // --- the server and the project ---------------------------------------------------------------
 
-function sameServer(left, right) {
-  try {
-    const address = value => new URL(value).host.replace(/^localhost\b/, '127.0.0.1');
-    return address(left) === address(right);
-  } catch {
-    return false;
-  }
-}
-
 const serverUrl = server => `http://127.0.0.1:${server.port}`;
 
 // Where the edition in use is asked: Ollama for a GGUF file, the model server for the other forms; null when there is no server.
@@ -231,15 +223,13 @@ async function serverCheck(state, edition, record) {
 async function projectProblem(dir, state, form) {
   const project = await detectSpringProject(dir, { probeDocker: false }).catch(() => null);
   if (!project || !project.isSpring) return t('doctor.project.none');
-  const { settingsFile, hostFiles } = await projectSettings(project);
-  if (!settingsFile) return t('doctor.settings.none');
-  const inOllama = form === store.GGUF;
-  const model = configValue(settingsFile, hostFiles, inOllama ? 'contexa.llm.chat.ollama.model' : 'contexa.security.tiered.llm.layer1.model');
-  if (model !== DEDICATED_MODEL) return t('models.project.otherModel', model || '-', DEDICATED_MODEL);
-  const url = configValue(settingsFile, hostFiles, inOllama ? 'contexa.llm.chat.ollama.base-url' : 'spring.ai.openai.base-url');
-  const wanted = addressOf(state, { form });
-  if (wanted && !sameServer(url, wanted)) return t('models.project.otherServer', url || '-', wanted);
-  return null;
+  const settings = await projectSettings(project);
+  // An application may set everything itself; then there is no file of contexa and its own files are read.
+  if (!settings.settingsFile && !configValue(null, settings.hostFiles, 'contexa.llm.selection.chat.priority')) {
+    return t('doctor.settings.none');
+  }
+  const problems = await modelSettingProblems(settings, { inOllama: form === store.GGUF, serverUrl: addressOf(state, { form }) });
+  return problems.join('; ') || null;
 }
 
 // --- verify -----------------------------------------------------------------------------------
