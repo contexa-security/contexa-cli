@@ -1,8 +1,8 @@
 {
   "schemaVersion": 2,
   "channel": "snapshot",
-  "releaseTag": "v0.5.0",
-  "cliVersion": "0.5.0",
+  "releaseTag": "v0.5.1",
+  "cliVersion": "0.5.1",
   "source": {
     "repository": "contexa-security/contexa-cli",
     "commit": "0000000000000000000000000000000000000000"
