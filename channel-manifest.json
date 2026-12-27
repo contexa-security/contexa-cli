@@ -1,9 +1,9 @@
 {
   "schemaVersion": 1,
   "channel": "snapshot",
-  "releaseTag": "v0.5.0",
-  "cliVersion": "0.5.0",
+  "releaseTag": "v0.5.1",
+  "cliVersion": "0.5.1",
   "starterVersion": "0.4.0",
-  "sourceCommit": "3b52bd3b241014c8df3afc36e915099f21465bbc",
-  "releaseManifestSha256": "bdfe3994adbc0f2c61d27b19452ea0f2e0bf55153bcddacab14ae503584ef77e"
+  "sourceCommit": "372c74871c4859f741f6fd95d73225c2fd5f11c9",
+  "releaseManifestSha256": "8331c15f95357375c6727918fd3946a86d6f417840609d820bc2760d393c19b2"
 }
