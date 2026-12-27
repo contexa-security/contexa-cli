@@ -199,7 +199,8 @@ test('every key passed to t() in src exists in en.json', () => {
 
 test('dynamic init.problem.<code> messages and hints exist for every local-service problem', () => {
   const expected = [
-    'DOCKER_MISSING', 'DOCKER_STOPPED', 'DOCKER_COMPOSE_MISSING', 'OLLAMA_MISSING', 'POSTGRES_CONTAINER_FOREIGN', 'NO_FREE_PORT',
+    'DOCKER_MISSING', 'DOCKER_STOPPED', 'DOCKER_COMPOSE_MISSING', 'OLLAMA_MISSING', 'OLLAMA_NOT_ON_CARD', 'POSTGRES_CONTAINER_FOREIGN',
+    'NO_FREE_PORT',
   ];
   const localInfra = fs.readFileSync(path.join(SRC_DIR, 'core', 'local-infra.js'), 'utf8');
   const produced = [...new Set([...localInfra.matchAll(/problems\.push\(\{\s*code:\s*'([A-Z_]+)'/g)].map(match => match[1]))];

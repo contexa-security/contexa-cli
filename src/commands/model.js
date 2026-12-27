@@ -4,7 +4,7 @@
 //
 //   install   put an edition in place and set everything up with it. The rest (the model server, the database, the
 //             embedding model, the build file and the settings of the project) is what `contexa init` does, through init.
-//             With --offline everything comes from a bundle.
+//             With --offline everything comes from a bundle, with --subscription the edition is the one a file names.
 //   verify    are the files the installed ones, does the server run them, does the project use that server, does it answer
 //   status    which edition, which server, which Zero Trust mode; changes nothing
 //   rollback  put the previous edition back in use
@@ -63,7 +63,7 @@ const JAVA_LIBRARIES = [
 function computerNotReady(gaps) {
   const list = gaps.map(gap => `\n    - ${t(gap.key, ...(gap.args || []))}`).join('');
   const error = store.modelError('MODEL_COMPUTER_NOT_READY', 'models.error.computer', list);
-  error.hintKey = 'models.hint.again';
+  error.hintKey = gaps.some(gap => gap.key === 'models.need.gpu') ? 'models.hint.noCard' : 'models.hint.again';
   return error;
 }
 
@@ -81,6 +81,16 @@ async function keptChoices(dir) {
   return kept;
 }
 
+// Whether Ollama is to run the model from a file: on a Mac, when there is a file for it. A computer with an NVIDIA card is told what
+// keeps the card from being used, and one with neither is not set up to decide on its processor.
+async function ollamaFile(opts, release, hardware, tierSpec) {
+  const given = Boolean(opts.adapter) && await store.folderForm(opts.adapter) === store.GGUF;
+  const card = hardware.nvidiaGpu && hardware.nvidiaVramGb >= catalog.requirements.minGpu8gVramGb;
+  if (given && card) throw store.modelError('MODEL_FILE_FOR_ANOTHER_COMPUTER', 'models.error.fileForMac');
+  if (card || !tierSpec || tierSpec.engine !== 'ollama' || opts.offline) return false;
+  return given || Boolean(opts.subscription) || (!opts.adapter && Object.keys(release.gguf || {}).length > 0);
+}
+
 async function runInstall(opts, release = catalog.adapter.release) {
   setCommand('contexa model install');
   const dir = path.resolve(opts.dir || process.cwd());
@@ -88,10 +98,11 @@ async function runInstall(opts, release = catalog.adapter.release) {
   const hardware = probeHardware({ targetDir: dir });
   // The server and its base model are here already: no room for them is needed again.
   if (server) hardware.diskFreeGb = null;
-  const gaps = modelServerGaps(hardware);
+  const { tierSpec } = evaluateDedicatedEligibility(hardware);
+  const file = await ollamaFile(opts, release, hardware, tierSpec);
+  const gaps = file ? [] : modelServerGaps(hardware);
   if (gaps.length) throw computerNotReady(gaps);
-
-  const bundle = opts.offline ? await openBundle(opts.offline, evaluateDedicatedEligibility(hardware).tierSpec) : null;
+  const bundle = opts.offline ? await openBundle(opts.offline, tierSpec) : null;
   // init makes a sample application in an empty folder; a model is installed for an application that is there. A build file
   // that cannot be read is reported by init.
   const found = await detectSpringProject(dir, { probeDocker: false }).catch(() => null);
@@ -103,7 +114,8 @@ async function runInstall(opts, release = catalog.adapter.release) {
     await shown('models.step.bundleCheck', spinner => checkBundle(bundle, spinner), () => t('models.step.bundleChecked'));
   }
   const source = bundle ? await bundleSource(bundle)
-    : opts.adapter ? await store.folderSource(opts.adapter) : store.releaseSource(release);
+    : opts.adapter ? await store.folderSource(opts.adapter)
+      : opts.subscription ? await store.subscriptionSource(opts.subscription, tierSpec.form) : store.releaseSource(release, tierSpec.form);
   if (!source) throw store.modelError('MODEL_NOT_PUBLISHED', 'models.error.notPublished');
 
   const before = await store.modelState();
@@ -112,6 +124,7 @@ async function runInstall(opts, release = catalog.adapter.release) {
   let serverChanged = false;
   const model = {
     edition: source.edition,
+    form: source.form,
     dir: store.editionDir(source.edition),
     from: source.origin.path || source.origin.repository,
     rewritten: wasThere && !await store.isPlaced(source),
@@ -120,7 +133,8 @@ async function runInstall(opts, release = catalog.adapter.release) {
     async place(serverPlan) {
       const spinner = step(t('models.step.placing'));
       try {
-        model.rank = (await store.placeEdition(source)).rank;
+        const { rank, files } = await store.placeEdition(source);
+        Object.assign(model, { rank, files });
         placed = true;
         await store.setModelState({
           current: source.edition, previous: source.edition === before.current ? before.previous : before.current,
@@ -130,7 +144,7 @@ async function runInstall(opts, release = catalog.adapter.release) {
         throw error;
       }
       spinner.succeed(t('models.step.placed', source.edition));
-      serverChanged = serverPlan.action !== 'reuse';
+      serverChanged = Boolean(serverPlan && serverPlan.action !== 'reuse');
     },
   };
   let done;
@@ -147,7 +161,7 @@ async function runInstall(opts, release = catalog.adapter.release) {
   if (!done) return;
   console.log(chalk.green(`  ${t('models.install.done', source.edition)}`));
   // A settings file the user edited is kept by init, with the lines to change listed; the project does not use the model yet.
-  const problem = await projectProblem(done.project.projectDir, (await local.loadState()).vllm);
+  const problem = await projectProblem(done.project.projectDir, await local.loadState(), source.form);
   if (problem) {
     console.log(chalk.yellow(`  ! ${t('models.install.projectOpen', problem)}`));
     process.exitCode = 1;
@@ -162,6 +176,10 @@ async function undoInstall({ before, server, edition }) {
   try {
     await store.setModelState(before);
     if (server !== undefined) await local.restoreVllm(server);
+    const kept = await store.readEdition(before.current);
+    if (kept && kept.form === store.GGUF) {
+      await local.runModelFile(local.ollamaUrlOf(await local.loadState()), DEDICATED_MODEL, kept).catch(() => {});
+    }
     if (edition) await store.removeEdition(edition);
     console.log(chalk.yellow(`  ! ${before.current ? t('models.undo.kept', before.current) : t('models.undo.none')}`));
   } catch (error) {
@@ -182,8 +200,21 @@ function sameServer(left, right) {
 
 const serverUrl = server => `http://127.0.0.1:${server.port}`;
 
-// What the model server of this computer serves: { ok, text }, with the text for the screen.
-async function serverCheck(server, edition) {
+// Where the edition in use is asked: Ollama for a GGUF file, the model server for the other forms; null when there is no server.
+function addressOf(state, record) {
+  if (record && record.form === store.GGUF) return local.ollamaUrlOf(state);
+  return state.vllm ? serverUrl(state.vllm) : null;
+}
+
+// What serves the edition in use on this computer: { ok, text }, with the text for the screen.
+async function serverCheck(state, edition, record) {
+  if (record && record.form === store.GGUF) {
+    const url = addressOf(state, record);
+    const { reached, runs } = await local.runsModelFile(url, DEDICATED_MODEL, record);
+    if (runs) return { ok: true, text: t('models.server.ok', url, DEDICATED_MODEL) };
+    return { ok: false, text: t(reached ? 'models.server.otherFile' : 'models.server.silent', url, DEDICATED_MODEL) };
+  }
+  const server = state.vllm;
   if (!server) return { ok: false, text: t('models.server.none') };
   const url = serverUrl(server);
   const cards = await local.vllmModelCards(url);
@@ -197,15 +228,17 @@ async function serverCheck(server, edition) {
 }
 
 // Why a project's requests do not go to the model of this computer, or null when they do.
-async function projectProblem(dir, server) {
+async function projectProblem(dir, state, form) {
   const project = await detectSpringProject(dir, { probeDocker: false }).catch(() => null);
   if (!project || !project.isSpring) return t('doctor.project.none');
   const { settingsFile, hostFiles } = await projectSettings(project);
   if (!settingsFile) return t('doctor.settings.none');
-  const model = configValue(settingsFile, hostFiles, 'contexa.security.tiered.llm.layer1.model');
+  const inOllama = form === store.GGUF;
+  const model = configValue(settingsFile, hostFiles, inOllama ? 'contexa.llm.chat.ollama.model' : 'contexa.security.tiered.llm.layer1.model');
   if (model !== DEDICATED_MODEL) return t('models.project.otherModel', model || '-', DEDICATED_MODEL);
-  const url = configValue(settingsFile, hostFiles, 'spring.ai.openai.base-url');
-  if (server && !sameServer(url, serverUrl(server))) return t('models.project.otherServer', url || '-', serverUrl(server));
+  const url = configValue(settingsFile, hostFiles, inOllama ? 'contexa.llm.chat.ollama.base-url' : 'spring.ai.openai.base-url');
+  const wanted = addressOf(state, { form });
+  if (wanted && !sameServer(url, wanted)) return t('models.project.otherServer', url || '-', wanted);
   return null;
 }
 
@@ -271,7 +304,7 @@ async function runVerify(opts) {
   console.log(chalk.cyan(`\n  ${t('models.verify.title')}\n`));
   const dir = path.resolve(opts.dir || process.cwd());
   const { current, previous } = await store.modelState();
-  const server = (await local.loadState()).vllm || null;
+  const state = await local.loadState();
 
   const record = await store.readEdition(current);
   if (!record) {
@@ -286,18 +319,18 @@ async function runVerify(opts) {
     }
   }
 
-  const serving = await serverCheck(server, current);
+  const serving = await serverCheck(state, current, record);
   add(serving.ok ? 'ok' : 'fail', 'models.label.server', serving.text,
     serving.ok ? null : t(record ? 'models.fix.server' : 'models.fix.install'));
 
-  const problem = await projectProblem(dir, server);
+  const problem = await projectProblem(dir, state, record && record.form);
   if (problem) add('fail', 'models.label.project', problem, t(record ? 'models.fix.project' : 'models.fix.install'));
   else add('ok', 'models.label.project', t('models.project.ok', DEDICATED_MODEL));
 
   if (!serving.ok) {
     add('warn', 'models.label.request', t('models.request.notSent'));
   } else {
-    const answer = await askOnce(serverUrl(server));
+    const answer = await askOnce(addressOf(state, record));
     if (answer.problem) add('fail', 'models.label.request', answer.problem, t('models.fix.server'));
     else add('ok', 'models.label.request', t('models.request.ok', answer.seconds));
   }
@@ -328,11 +361,10 @@ async function describeEdition(edition) {
 
 async function runStatus(opts) {
   const { current, previous } = await store.modelState();
-  const server = (await local.loadState()).vllm || null;
   const rows = [
     ['models.status.current', await describeEdition(current)],
     ['models.status.previous', await describeEdition(previous)],
-    ['models.label.server', (await serverCheck(server, current)).text],
+    ['models.label.server', (await serverCheck(await local.loadState(), current, await store.readEdition(current))).text],
     ['models.status.mode', await zeroTrustMode(path.resolve(opts.dir || process.cwd()))],
   ].map(([key, text]) => [t(key), text]);
   console.log(chalk.cyan(`\n  ${t('models.status.title')}\n`));
@@ -349,6 +381,7 @@ async function runRollback() {
   if (!record) throw store.modelError('MODEL_NO_PREVIOUS', 'models.error.noPrevious');
   const changed = await store.changedFiles(record);
   if (changed.length) throw store.modelError('MODEL_FILES_CHANGED', 'models.error.previousChanged', state.previous, changed.join(', '));
+  if (record.form === store.GGUF) return switchFile(state, record);
   const server = (await local.loadState()).vllm;
   if (!server) throw store.modelError('MODEL_SERVER_MISSING', 'models.error.serverMissing');
   const plan = await local.planLocalServices({
@@ -366,8 +399,27 @@ async function runRollback() {
     throw error;
   }
   spinner.stop();
+  rolledBack(state);
+}
+
+function rolledBack(state) {
   console.log(chalk.green(`\n  ${t('models.rollback.done', state.previous, state.current)}`));
   console.log(chalk.white(`  ${t('models.install.next')}\n`));
+}
+
+// The same where Ollama runs the model: it is given the previous edition's file.
+async function switchFile(state, record) {
+  const spinner = step(t('models.step.switching', state.previous));
+  try {
+    await local.runModelFile(local.ollamaUrlOf(await local.loadState()), DEDICATED_MODEL, record);
+    await store.setModelState({ current: state.previous, previous: state.current });
+  } catch (error) {
+    spinner.fail(t('models.step.switchFailed', state.previous));
+    await undoInstall({ before: state, server: undefined, edition: null });
+    throw store.modelError('MODEL_NOT_TAKEN', 'models.error.fileNotTaken', error.message);
+  }
+  spinner.stop();
+  rolledBack(state);
 }
 
 // --- bundle -----------------------------------------------------------------------------------
@@ -387,6 +439,7 @@ async function runBundle(opts) {
   setCommand('contexa model bundle');
   const out = path.resolve(opts.out);
   const record = await intactEdition('models.error.notInstalled');
+  if (record.form === store.GGUF) throw store.modelError('MODEL_BUNDLE_NEEDS_CARD', 'models.error.bundleNeedsCard');
   const state = await local.loadState();
   if (!state.vllm) throw store.modelError('MODEL_SERVER_MISSING', 'models.error.serverMissing');
   const docker = local.dockerStatus();
@@ -403,6 +456,9 @@ async function runBundle(opts) {
   console.log(chalk.cyan('       contexa model install --offline <folder>'));
   console.log(chalk.gray(`\n  ${t('models.bundle.java', JAVA_LIBRARIES)}\n`));
 }
+
+// Python's own formats run code when they are read, so nothing of them is put before others.
+const RUNS_CODE = /\.(?:bin|pt|pth|ckpt|pkl|pickle|joblib|npy|npz|py)$/i;
 
 // --- publish ----------------------------------------------------------------------------------
 
@@ -432,23 +488,40 @@ async function publication(opts) {
     throw store.modelError('MODEL_CARD_REQUIRED', 'models.error.cardRequired');
   }
   const extras = [];
+  const merged = opts.merged4bit ? await store.folderSource(opts.merged4bit) : null;
+  if (merged && merged.form !== store.MERGED_4BIT) throw store.modelError('MODEL_ADAPTER_UNFIT', 'models.error.mergedNot4Bit', merged.folder);
+  for (const name of Object.keys(merged ? merged.files : {})) {
+    extras.push({ path: `${store.MERGED_4BIT}/${name}`, file: path.join(merged.folder, name) });
+  }
   for (const name of ['merged', 'gguf', 'report']) if (opts[name]) extras.push(...await filesUnder(opts[name], name));
   const token = huggingFace.readToken();
   if (!token) throw store.modelError('MODEL_TOKEN_MISSING', 'models.error.tokenMissing');
   const adapter = opts.adapter ? await store.folderSource(opts.adapter) : null;
   const installed = adapter ? null : await intactEdition('models.error.nothingToPublish');
-  const { edition, files, dir } = adapter ? { ...adapter, dir: adapter.folder } : installed;
+  const { edition, form, files, dir } = adapter ? { ...adapter, dir: adapter.folder } : installed;
+  // The repository has the adapter at its top; the merged model alone is not a release.
+  if (form !== store.ADAPTER) throw store.modelError('MODEL_ADAPTER_REQUIRED', 'models.error.publishAdapter');
   const names = Object.keys(files);
   const upload = [
     { path: 'README.md', file: card },
     ...names.map(name => ({ path: name, file: path.join(dir, name) })),
     ...extras,
   ];
+  const refused = upload.filter(file => RUNS_CODE.test(file.path)).map(file => file.path);
+  if (refused.length) throw store.modelError('MODEL_PUBLISH_RUNS_CODE', 'models.error.runsCode', refused.join(', '));
   for (const file of upload) {
+    if (file.path.endsWith('.safetensors')) await store.checkTensors(file.file);
     file.bytes = (await fs.stat(file.file)).size;
     file.sha256 = await store.sha256File(file.file);
   }
-  return { edition, token, upload, names };
+  return { edition, token, upload, names, merged4bit: merged ? merged.files : null };
+}
+
+// Of the GGUF files the one a computer without a graphics card installs: the only one, or the one in 4 bits.
+function ggufOf(upload) {
+  const files = upload.filter(file => file.path.startsWith(`${store.GGUF}/`) && file.path.endsWith('.gguf'));
+  const file = files.length === 1 ? files[0] : files.find(({ path: name }) => /q4_k_m/i.test(name));
+  return file ? { gguf: { [path.posix.basename(file.path)]: file.sha256 } } : {};
 }
 
 async function agreed(opts) {
@@ -467,7 +540,7 @@ async function runPublish(opts) {
   const repository = opts.repo;
   if (!huggingFace.REPOSITORY.test(repository)) throw store.modelError('MODEL_REPOSITORY_INVALID', 'models.error.repositoryName', repository);
   console.log('');
-  const { edition, token, upload, names } = await shown('models.step.publishReading', () => publication(opts),
+  const { edition, token, upload, names, merged4bit } = await shown('models.step.publishReading', () => publication(opts),
     result => t('models.step.publishRead', result.upload.length));
 
   const hub = huggingFace.publisher(token);
@@ -494,9 +567,12 @@ async function runPublish(opts) {
   }, () => t('models.step.published'));
   console.log(chalk.green(`\n  ${t('models.publish.done', done.url || repository)}`));
   console.log(`  ${t('models.publish.release')}\n`);
-  // The adapter's files are what install downloads, so they are what the catalog names.
+  // The adapter's files, and those of the merged model for a card of 8 GB, are what install downloads, so they are what the
+  // catalog names.
   const release = {
     repository, commit: done.commit, files: Object.fromEntries(upload.filter(file => names.includes(file.path)).map(file => [file.path, file.sha256])),
+    ...(merged4bit ? { merged4bit } : {}),
+    ...ggufOf(upload),
   };
   console.log(`${JSON.stringify({ release }, null, 2)}\n`);
 }
@@ -509,6 +585,7 @@ module.exports = function registerModelCommand(program) {
     .option('--dir <path>', t('init.option.dir'))
     .option('--adapter <folder>', t('models.option.adapter'))
     .addOption(new Option('--offline <folder>', t('models.option.offline')).conflicts('adapter'))
+    .addOption(new Option('--subscription <file>', t('models.option.subscription')).conflicts(['adapter', 'offline']))
     .option('--yes', t('init.option.yes'))
     .action(opts => runInstall(opts));
   model
@@ -536,6 +613,7 @@ module.exports = function registerModelCommand(program) {
     .requiredOption('--repo <owner/name>', t('models.option.repo'))
     .option('--card <file>', t('models.option.card'))
     .option('--adapter <folder>', t('models.option.publishAdapter'))
+    .option('--merged-4bit <folder>', t('models.option.merged4bit'))
     .option('--merged <folder>', t('models.option.merged'))
     .option('--gguf <file>', t('models.option.gguf'))
     .option('--report <folder>', t('models.option.report'))

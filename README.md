@@ -1,6 +1,6 @@
 # Contexa CLI
 
-Adds [Contexa](https://docs.ctxa.ai/) 0.3.0 to a Spring Boot 4 application and gets it running.
+Adds [Contexa](https://docs.ctxa.ai/) 0.4.0 to a Spring Boot 4 application and gets it running.
 
 ```bash
 cd your-spring-boot-project
@@ -35,9 +35,9 @@ binaries exist for Linux x64, macOS Apple Silicon and Windows x64.
 | What | Why |
 |---|---|
 | Java 17 or newer | Spring Boot 4 and Contexa |
-| A Spring Boot **4.x** application | Contexa 0.3.0 does not start on Spring Boot 3 and older, and does not support Spring Boot 5 yet. `contexa init` stops before changing anything if it finds another major version |
+| A Spring Boot **4.x** application | Contexa 0.4.0 does not start on Spring Boot 3 and older, and does not support Spring Boot 5 yet. `contexa init` stops before changing anything if it finds another major version |
 | Docker (Docker Desktop on Windows/macOS) | Runs the local PostgreSQL with pgvector. Not needed with `--db-url` |
-| Ollama, or an OpenAI / Anthropic API key | The AI model. Without a running Ollama, Contexa starts one in Docker |
+| An OpenAI / Anthropic API key, or a graphics card | The AI model that decides. It runs on this computer only with an NVIDIA graphics card of 8 GB or more, or on a Mac with Apple Silicon and 16 GB; on a processor one decision takes tens of seconds |
 
 No project yet? Run `contexa init` in an empty folder: it creates a small Spring Boot 4.2
 application with Contexa and sample sign-in accounts.
@@ -48,7 +48,7 @@ application with Contexa and sample sign-in accounts.
 
 In your project:
 
-- Adds `ai.ctxa:spring-boot-starter-contexa:0.3.0`, `spring-boot-starter-security`, the Spring AI 2.1.0 BOM, the
+- Adds `ai.ctxa:spring-boot-starter-contexa:0.4.0`, `spring-boot-starter-security`, the Spring AI 2.1.0 BOM, the
   model starter and the PgVector starter to the build file (Maven, Gradle Groovy or Kotlin DSL, also
   inside multi-module builds). The Contexa starter alone changes nothing in an application:
   `@EnableAISecurity` is the decision to apply security, and Spring Security is what applies it.
@@ -72,8 +72,10 @@ On this computer (shared by all your projects):
 
 - A PostgreSQL with pgvector in Docker (`contexa-local-postgres`, on a free port such as 55432),
   with a database of its own for each project.
-- Ollama: the one already running on your computer, or one started in Docker. The models are
-  downloaded once.
+- Ollama, for the model that decides and for the embeddings: the one already running on your
+  computer, or one started in Docker, with the graphics card when the model that decides runs in it.
+  The models are downloaded once. With `--provider openai` there is none; with `--provider anthropic`
+  it only makes the embeddings, which needs no graphics card.
 - A local mail inbox (Mailpit) that receives Contexa's one-time codes (the second sign-in step of
   the admin console in both modes and of Contexa's sign-in with FULL, the additional verification of
   a CHALLENGE with SANDBOX), so they work without a mail server.
@@ -129,7 +131,7 @@ Everything is asked interactively; options are for scripts and CI.
 
 | Option | Meaning |
 |---|---|
-| `--provider <ollama\|openai\|anthropic\|dedicated\|hybrid>` | AI model provider (default `ollama`). `dedicated` is [the Contexa model on your own computer](#the-contexa-model-on-your-own-computer); `hybrid` adds a cloud model for the second look |
+| `--provider <ollama\|openai\|anthropic\|dedicated\|hybrid>` | AI model provider. Without this option a script gets `ollama` on a computer with a graphics card for it, and is asked to name another one on a computer without. What Contexa reads about a request to decide on it is sent to OpenAI or Anthropic when you choose one of them. `dedicated` is [the Contexa model on your own computer](#the-contexa-model-on-your-own-computer); `hybrid` adds a cloud model for the second look |
 | `--llm-url <url>` | A Contexa model server you already run (`http://host:18100`); this computer then needs no graphics card |
 | `--mode <sandbox\|full>` | Security mode: `sandbox` (default, Contexa kept apart from your application) or `full` (Contexa is your application's main security). Without it the CLI uses `sandbox`, except `full` for the sample application it creates in an empty folder |
 | `--ownership <host\|contexa>` | Former name of `--mode`, still accepted: `host` = `sandbox`, `contexa` = `full`. Given together with `--mode`, the two must agree |
@@ -149,7 +151,11 @@ for and kept in `~/.contexa/credentials.properties` — never in your project.
 `contexa model` runs the model that makes Contexa's decisions on your own graphics card instead of
 calling an outside service. A project set up with `contexa init --provider hybrid` still asks a cloud
 model for the second look, and only for that. The model is a LoRA adapter for `Qwen/Qwen3-4B-Instruct-2507`, served by vLLM in
-Docker.
+Docker. A graphics card of 8 GB runs it merged into that model and made 4 bits beforehand.
+
+The model is published as [contexa/contexa-community-4b](https://huggingface.co/contexa/contexa-community-4b). Its page says how it
+was measured and where it is weak. It is free of charge for the internal business operations of you and your company, under the
+[PolyForm Internal Use License 1.0.0](https://polyformproject.org/licenses/internal-use/1.0.0), and is made for Contexa 0.4.0 or later.
 
 ```bash
 cd your-spring-boot-project
@@ -162,11 +168,21 @@ contexa model verify    # checks the files, the server, this project's settings 
 | Graphics card | NVIDIA with 8 GB of memory or more, and its driver |
 | Docker | with Compose version 2, able to use the graphics card (Docker Desktop on Windows brings this; on Linux it is the NVIDIA Container Toolkit) |
 | Memory for Docker | 12 GB |
-| Free disk space | 36 GB |
+| Free disk space | 36 GB, of which 26 GB are the image of the model server |
+
+A computer without such a card is not set up to run the model: on a processor one decision takes tens of seconds, too slow for a
+request that waits for it. Use a commercial model there (`contexa init --provider openai` or `--provider anthropic`), or the
+Contexa model server of another computer (`contexa init --provider dedicated --llm-url http://host:18100`).
 
 If something is missing, `contexa model install` names it and changes nothing. Every model file is
 compared with its sha256 before it is used. If a step fails, the edition that was in use before is in
 use again.
+
+Models from the internet can carry code: files in Python's pickle format (`.bin`, `.pt`, `.pkl`) run it when they are read, also
+under another name. So a model is installed from a commit, never from a branch, and only `safetensors`, GGUF and text files are taken.
+A `safetensors` file has to be one inside as well. The checksum is made of the very file that is kept, the server gets the folder
+read-only, reads no other format, and takes no other model while it runs. If a file is changed on this computer later,
+`contexa model verify` names it.
 
 `contexa model verify` shows that the model answers and in what form, not how good its decisions are.
 Watch your own application in SHADOW, where decisions are recorded and nobody is stopped, before you
@@ -174,7 +190,8 @@ turn ENFORCE on. `contexa model status` shows which of the two the project's fil
 
 | Command | What it does |
 |---|---|
-| `contexa model install --adapter <folder>` | Installs a model you have on this computer (`adapter_config.json`, `adapter_model.safetensors`) |
+| `contexa model install --adapter <folder>` | Installs a model you have on this computer: an adapter (`adapter_config.json`, `adapter_model.safetensors`), for a graphics card of 8 GB a merged model in 4 bits, or for a Mac a folder with a GGUF file. The speed on a Mac has not been measured |
+| `contexa model install --subscription <file>` | Installs the edition of a subscription. The file you were given with it names the repository, the commit and the sha256 of every file; the token of the subscription comes from `HF_TOKEN`, goes to Hugging Face only and is not stored |
 | `contexa model status` | Shows the edition in use, the previous one, the server and the Zero Trust mode; changes nothing |
 | `contexa model rollback` | Puts the previous edition back in use |
 | `contexa model bundle --out <folder>` | Puts everything the installation needs into a new or empty folder |
@@ -217,7 +234,8 @@ any more, `contexa reset` offers to remove them (or use `contexa reset --service
 | `SPRING_BOOT_UNSUPPORTED` | Contexa does not support Spring Boot 5 and newer yet. Use Spring Boot 4.x |
 | `NO_APPLICATION` / `CONTEXA_SOURCE` | The build has Spring Boot modules but none of them is an application: they are libraries (bootJar turned off) or have no class with `@SpringBootApplication`, or the folder is the source code of Contexa itself. In a terminal `contexa init` offers to create the sample application in `contexa-demo` below the folder; run it in your application's folder (or with `--dir <that folder>`) to set up your own application |
 | `DOCKER_MISSING` / `DOCKER_STOPPED` | Install or start Docker Desktop, or use `--db-url` with your own PostgreSQL |
-| `OLLAMA_MISSING` | Install Ollama from https://ollama.com/download, or use `--provider openai` |
+| `LOCAL_MODEL_NEEDS_GRAPHICS_CARD` | This computer has no NVIDIA graphics card of 8 GB or more and is no Mac with Apple Silicon and 16 GB. Use `--provider openai` or `--provider anthropic`, or a Contexa model server on another computer with `--provider dedicated --llm-url <url>`. A project that was set up with Ollama before keeps it |
+| `OLLAMA_MISSING` / `OLLAMA_NOT_ON_CARD` | Install Ollama from https://ollama.com/download and start it, or use `--provider openai`. Outside Docker it is needed where Docker does not reach the graphics card, as on a Mac |
 | `STARTER_UNAVAILABLE` | Your build cannot download the Contexa starter; check its network/proxy or repository settings |
 | You need the admin-console password | It was shown at the end of `contexa init` and is the value of `contexa.iam.seed.admin.password` in `~/.contexa/credentials.properties`. Contexa creates the account `admin` when the application starts as the same user on the same computer |
 | The application does not start | Run `contexa doctor` |

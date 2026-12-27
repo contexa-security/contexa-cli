@@ -10,7 +10,7 @@ const DEFAULT_OLLAMA_EMBEDDING_MODEL = 'mxbai-embed-large';
 const DEFAULT_DEDICATED_EMBEDDING_MODEL = 'bge-m3';
 const APPROXIMATE_MODEL_SIZE_GB = Object.freeze({
   'qwen3:8b': 5.2,
-  'contexa-guard-4b:q4_k_m': 2.6,
+  'contexa-l1': 2.5,
   'mxbai-embed-large': 0.7,
   'bge-m3': 1.2,
 });

@@ -47,20 +47,22 @@ function readToken() {
 
 // --- downloads --------------------------------------------------------------------------------
 
-function request(url) {
+// The token goes along only while the address is one of the Hub itself.
+function request(url, token) {
   return new Promise((resolve, reject) => {
     const client = url.startsWith('https:') ? https : http;
-    const pending = client.get(url, { timeout: DOWNLOAD_IDLE_TIMEOUT_MS, headers: { 'user-agent': 'contexa-cli' } }, resolve);
+    const permission = token && url.startsWith(`${hubUrl()}/`) ? { authorization: `Bearer ${token}` } : {};
+    const pending = client.get(url, { timeout: DOWNLOAD_IDLE_TIMEOUT_MS, headers: { 'user-agent': 'contexa-cli', ...permission } }, resolve);
     pending.on('timeout', () => pending.destroy(new Error('no answer')));
     pending.on('error', reject);
   });
 }
 
 // The answer to a GET, after following the addresses the Hub sends the reader on to.
-async function open(url) {
+async function open(url, token) {
   let address = url;
   for (let hop = 0; hop < 6; hop += 1) {
-    const response = await request(address);
+    const response = await request(address, token);
     if (response.statusCode >= 300 && response.statusCode < 400 && response.headers.location) {
       response.resume();
       address = new URL(response.headers.location, address).href;
@@ -68,7 +70,7 @@ async function open(url) {
     }
     if (response.statusCode !== 200) {
       response.resume();
-      throw new Error(`HTTP ${response.statusCode}`);
+      throw Object.assign(new Error(`HTTP ${response.statusCode}`), { status: response.statusCode });
     }
     return response;
   }
@@ -77,10 +79,14 @@ async function open(url) {
 
 const downloadError = (url, error) => modelError('MODEL_DOWNLOAD_FAILED', 'models.error.download', url, error.message);
 
-async function download(url, target) {
+async function download(url, target, token) {
   try {
-    await pipeline(await open(url), fs.createWriteStream(target));
+    await pipeline(await open(url, token), fs.createWriteStream(target));
   } catch (error) {
+    // For a repository that a token may not read, the Hub answers as if it were not there.
+    if (token && [401, 403, 404].includes(error.status)) {
+      throw modelError('MODEL_SUBSCRIPTION_REFUSED', 'models.error.subscriptionRefused', url, error.message);
+    }
     throw downloadError(url, error);
   }
 }

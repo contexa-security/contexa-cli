@@ -19,7 +19,7 @@ const local = require('../src/core/local-infra');
 
 const REVISION = catalog.adapter.baseRevision;
 const SERVER_IMAGE = 'contexa-local-vllm:0.35.0-0.0.3-0.51.0';
-const IMAGES = [SERVER_IMAGE, 'pgvector/pgvector:pg16', 'ollama/ollama:0.18.2', 'axllent/mailpit:v1.33'];
+const IMAGES = [SERVER_IMAGE, 'pgvector/pgvector:pg16', 'ollama/ollama:0.40.25', 'axllent/mailpit:v1.33'];
 const BASE_FILES = {
   'config.json': Buffer.from('{"model_type":"qwen3"}'),
   'model.safetensors': Buffer.from('base weights '.repeat(300)),

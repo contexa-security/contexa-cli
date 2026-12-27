@@ -23,6 +23,7 @@ const {
   composeKind, dockerCompose, dockerTry, dockerWork, imageBytes, isDockerCliInstalled, isDockerDaemonRunning,
 } = require('./docker');
 const { processIsRunning } = require('./manifest');
+const { modelFileOf, serveFile } = require('./ollama');
 const { osContexaHome } = require('./project');
 const { adapter: adapterBase, tiers } = require('./model-catalog.json');
 
@@ -36,7 +37,7 @@ const CONTAINERS = [POSTGRES_CONTAINER, OLLAMA_CONTAINER, OLLAMA_CPU_CONTAINER, 
 const OWNER_LABEL = 'io.ctxa.owner';
 const OWNER_VALUE = 'contexa-cli';
 const POSTGRES_IMAGE = 'pgvector/pgvector:pg16';
-const OLLAMA_IMAGE = 'ollama/ollama:0.18.2';
+const OLLAMA_IMAGE = 'ollama/ollama:0.40.25';
 const MAIL_IMAGE = 'axllent/mailpit:v1.33';
 const DB_USER = 'contexa';
 const DB_PASSWORD = 'contexa';
@@ -48,7 +49,7 @@ const VLLM_PORTS = range(18100, 30);
 const MAIL_SMTP_PORTS = range(51025, 30);
 const MAIL_UI_PORTS = range(58025, 30);
 const NATIVE_OLLAMA_URL = 'http://127.0.0.1:11434';
-// Where the model server sees the adapter. The folder is named after the edition, so the server's own list tells which
+// Where the model server sees the edition. The folder is named after it, so the server's own list tells which
 // edition it runs, and another edition is another container configuration.
 const MODEL_MOUNT = '/contexa/models';
 // Where the model server and Ollama keep what they download. A bundle has the same folders below these two.
@@ -237,6 +238,8 @@ function containerState(name) {
       exists: true,
       owned: labels[OWNER_LABEL] === OWNER_VALUE,
       running: !!(info.State && info.State.Running),
+      image: (info.Config && info.Config.Image) || null,
+      card: ((info.HostConfig && info.HostConfig.DeviceRequests) || []).length > 0,
       health,
       restarts: Number(info.RestartCount) || 0,
     };
@@ -269,16 +272,19 @@ function dockerStatus() {
 
 // What has to happen for this project. Nothing is started here.
 //   needOllama: the selected provider uses Ollama for chat or embeddings
+//   decidesOn: where the model that decides uses the graphics hardware when Ollama runs it ('docker' or 'native', see
+//     graphicsForDecisions), or null when Ollama only makes embeddings or the project keeps the Ollama it was set up with
 //   needOllamaCpu: dedicated 8GB GPU tier isolates bge-m3 embeddings onto a CPU-only Ollama container
 //   needVllm: dedicated/hybrid GPU tier runs local vLLM with the installed edition of the Contexa model
 //   vllmTierSpec: tier specification from model-catalog.json when needVllm is true
-//   vllmAdapter: the edition the server has to run, { edition, dir, rank }; `rewritten` when its files were damaged and are
+//   vllmAdapter: the edition the server has to run, { edition, dir, form, rank }; `rewritten` when its files were damaged and are
 //     put in place again, so a server that runs it already has to load it anew; `bundle` when it is installed without the
 //     internet: images and models then come from that bundle
 //   needPostgres: false when the project uses a PostgreSQL of its own (--db-url)
 //   wantMail: Contexa provides the sign-in, so its one-time codes need a mailbox (best effort)
 async function planLocalServices({
   needOllama,
+  decidesOn = null,
   needOllamaCpu = false,
   needVllm = false,
   vllmTierSpec = null,
@@ -350,12 +356,17 @@ async function planLocalServices({
     const port = container.exists && container.owned
       ? (state.ollama && state.ollama.mode === 'docker' && state.ollama.port) || containerHostPort(OLLAMA_CONTAINER, '11434/tcp')
       : null;
-    if (port && !(nativeModels && port === 11434 && !container.running)) {
+    const card = decidesOn === 'docker';
+    if (port && decidesOn !== 'native' && !(nativeModels && port === 11434 && !container.running)) {
       plan.ollama = {
-        action: container.running ? 'reuse' : 'start',
+        action: ollamaAction(container, card),
         mode: 'docker',
         port,
         baseUrl: `http://127.0.0.1:${port}`,
+        // The version stays the one its projects were set up with: another one can cut the same text into other tokens, and what is
+        // embedded with it is then not found among what the database holds.
+        image: container.image || OLLAMA_IMAGE,
+        card: card || Boolean(container.card),
       };
     } else if (nativeModels) {
       plan.ollama = { action: 'reuse', mode: 'native', port: 11434, baseUrl: NATIVE_OLLAMA_URL };
@@ -363,12 +374,17 @@ async function planLocalServices({
       plan.problems.push({ code: 'OLLAMA_MISSING' });
     } else if (!docker.daemon) {
       plan.problems.push({ code: 'DOCKER_STOPPED' });
+    } else if (decidesOn === 'native') {
+      plan.problems.push({ code: 'OLLAMA_NOT_ON_CARD' });
     } else if (!docker.compose) {
       plan.problems.push({ code: 'DOCKER_COMPOSE_MISSING' });
     } else {
       const port = await firstFreePort(OLLAMA_PORTS, reserved);
       if (!port) plan.problems.push({ code: 'NO_FREE_PORT', args: ['Ollama'] });
-      else { plan.ollama = { action: 'create', mode: 'docker', port, baseUrl: `http://127.0.0.1:${port}` }; reserved.push(port); }
+      else {
+        plan.ollama = { action: 'create', mode: 'docker', port, baseUrl: `http://127.0.0.1:${port}`, image: OLLAMA_IMAGE, card };
+        reserved.push(port);
+      }
     }
   }
 
@@ -452,6 +468,13 @@ async function planLocalServices({
   return plan;
 }
 
+// An Ollama that is there is used as it is. One that was started without the graphics card is set up again with it when it is to run a
+// model that decides; the models it has downloaded are in the volume and stay.
+function ollamaAction(container, card) {
+  if (!container.running) return 'start';
+  return card && !container.card ? 'replace' : 'reuse';
+}
+
 // A running server is kept only when it runs this very edition the way this tier is served now; otherwise it is replaced.
 function vllmAction(state, container, tierSpec, adapter, offline) {
   if (!container.running) return 'start';
@@ -464,15 +487,24 @@ function vllmAction(state, container, tierSpec, adapter, offline) {
 // Whether the recorded server has the tier, image and base model this version of the CLI gives that tier.
 function servedAs(server, tierSpec) {
   if (!tierSpec) return false;
-  const { tier, image, base } = vllmRecord({ tierSpec });
+  const { tier, image, base } = vllmRecord({ tierSpec, adapter: server.adapter });
   return server.tier === tier && server.image === image && server.base === base;
 }
 
 // --- compose ----------------------------------------------------------------------------------
 
-// How a tier is served: the catalog's base model, unless the tier has one of its own (the same model in another form).
-function modelServerSpec(tierSpec) {
-  return { ...adapterBase, ...tierSpec };
+// A merged model in 4 bits (model-store.js): the server runs the edition's folder itself.
+const isMerged = adapter => Boolean(adapter && adapter.form === 'merged-4bit');
+
+// How a tier is served: the catalog's base model, unless the tier has one of its own (the same model in another form). A merged
+// model needs neither a base model nor what the official image leaves out.
+function modelServerSpec(tierSpec, adapter) {
+  const spec = { ...adapterBase, ...tierSpec };
+  if (!isMerged(adapter)) return spec;
+  return {
+    ...spec, baseModel: null, baseRevision: null, quantization: null, vllmPlugins: [],
+    approxDownloadGb: tierSpec.mergedDownloadGb || tierSpec.approxDownloadGb,
+  };
 }
 
 // The images `contexa model install` starts on this tier, by the name they have in a bundle.
@@ -489,9 +521,12 @@ function vllmImage(spec) {
 }
 
 function vllmArguments(spec, adapter) {
-  const args = [`--model ${spec.baseModel}`, `--revision ${spec.baseRevision}`];
+  const args = isMerged(adapter) ? [`--model ${MODEL_MOUNT}/${adapter.edition}`, `--served-model-name ${spec.l1ModelName}`]
+    : [`--model ${spec.baseModel}`, `--revision ${spec.baseRevision}`];
   if (spec.quantization) args.push(`--quantization ${spec.quantization}`);
-  if (adapter) {
+  // Only this format is read, whatever else lies beside it. A quantization the server makes itself has a loader of its own.
+  else args.push('--load-format safetensors');
+  if (adapter && !isMerged(adapter)) {
     // vLLM takes one of these as the largest rank it makes room for.
     const maxRank = [8, 16, 32, 64, 128, 256, 512].find(rank => rank >= adapter.rank);
     args.push('--enable-lora', '--max-loras 1', `--max-lora-rank ${maxRank}`,
@@ -513,11 +548,22 @@ function vllmArguments(spec, adapter) {
 
 // `standalone` is the older docker-compose (v1): it needs a version line and does not know `name`
 // (the project name is passed with -p either way).
-function renderCompose({ postgresPort, ollamaPort, ollamaCpuPort = null, vllm = null, mail, standalone = false }) {
+function renderCompose({
+  postgresPort, ollamaPort, ollamaImage = OLLAMA_IMAGE, ollamaCard = false, ollamaCpuPort = null, vllm = null, mail, standalone = false,
+}) {
   const label = `      ${OWNER_LABEL}: ${OWNER_VALUE}`;
   const offline = Boolean(vllm && vllm.offline);
   // Without the internet an image is here or it is an error; it is never looked for elsewhere.
   const image = name => (offline ? [`    image: ${name}`, '    pull_policy: never'] : [`    image: ${name}`]);
+  const graphicsCard = [
+    '    deploy:',
+    '      resources:',
+    '        reservations:',
+    '          devices:',
+    '            - driver: nvidia',
+    '              count: 1',
+    '              capabilities: [gpu]',
+  ];
   const lines = [
     '# Local services for Contexa, managed by `contexa init` and `contexa reset`.',
     '# Shared by every project on this computer; each project has its own database.',
@@ -551,7 +597,7 @@ function renderCompose({ postgresPort, ollamaPort, ollamaCpuPort = null, vllm = 
   if (ollamaPort) {
     lines.push(
       '  ollama:',
-      ...image(OLLAMA_IMAGE),
+      ...image(ollamaImage),
       `    container_name: ${OLLAMA_CONTAINER}`,
       '    labels:',
       label,
@@ -563,6 +609,7 @@ function renderCompose({ postgresPort, ollamaPort, ollamaCpuPort = null, vllm = 
       `      - "127.0.0.1:${ollamaPort}:11434"`,
       '    volumes:',
       `      - ollama-data:${OLLAMA_HOME}`,
+      ...(ollamaCard ? graphicsCard : []),
       '    restart: unless-stopped',
     );
   }
@@ -588,7 +635,7 @@ function renderCompose({ postgresPort, ollamaPort, ollamaCpuPort = null, vllm = 
   }
   if (vllm && vllm.port) {
     // A server of which only the port is known (its state file is gone) is described well enough to be taken down.
-    const spec = modelServerSpec(vllm.tierSpec || tiers[vllm.tier] || tiers.vllm_gpu_8g);
+    const spec = modelServerSpec(vllm.tierSpec || tiers[vllm.tier] || tiers.vllm_gpu_8g, vllm.adapter);
     lines.push('  vllm:', ...image(vllmImage(spec)));
     if (offline) {
       // The base model is read from the server's own cache at the same commit, and the server reports nothing to its makers.
@@ -626,13 +673,7 @@ function renderCompose({ postgresPort, ollamaPort, ollamaCpuPort = null, vllm = 
     }
     lines.push(
       `    command: ${JSON.stringify(vllmArguments(spec, vllm.adapter).join(' '))}`,
-      '    deploy:',
-      '      resources:',
-      '        reservations:',
-      '          devices:',
-      '            - driver: nvidia',
-      '              count: 1',
-      '              capabilities: [gpu]',
+      ...graphicsCard,
       '    mem_limit: 10g',
       '    restart: unless-stopped',
     );
@@ -742,18 +783,19 @@ function importBundle({ dir, images }, { vllm, ollama, ollamaCpu }) {
   const missing = [server && 'vllm', embedding && embedding.action !== 'reuse' && embedding.service].filter(Boolean);
   runCompose(['create'], missing, 5 * 60 * 1000);
   // "/." copies what is in the folder, not the folder.
-  if (server) dockerWork(['cp', `${path.join(dir, 'base')}${path.sep}.`, `${VLLM_CONTAINER}:${VLLM_CACHE}`]);
+  const base = path.join(dir, 'base');
+  if (server && nodeFs.existsSync(base)) dockerWork(['cp', `${base}${path.sep}.`, `${VLLM_CONTAINER}:${VLLM_CACHE}`]);
   if (embedding) dockerWork(['cp', `${path.join(dir, 'embedding')}${path.sep}.`, `${embedding.container}:${OLLAMA_HOME}`]);
 }
 
 function vllmRecord({ port, tierSpec, adapter, offline }) {
-  const { baseModel, baseRevision } = modelServerSpec(tierSpec);
+  const spec = modelServerSpec(tierSpec, adapter);
   return {
     port,
-    image: vllmImage(tierSpec),
-    base: `${baseModel}@${baseRevision}`,
+    image: vllmImage(spec),
+    base: spec.baseModel ? `${spec.baseModel}@${spec.baseRevision}` : null,
     tier: tierSpec.id,
-    adapter: adapter ? { edition: adapter.edition, dir: adapter.dir, rank: adapter.rank } : null,
+    adapter: adapter ? { edition: adapter.edition, dir: adapter.dir, form: adapter.form, rank: adapter.rank } : null,
     offline: Boolean(offline),
   };
 }
@@ -809,8 +851,7 @@ async function startLocalServicesLocked(plan) {
   }
   const postgresPort = plan.postgres ? plan.postgres.port
     : (state.postgres && state.postgres.port) || null;
-  const ollamaPort = plan.ollama && plan.ollama.mode === 'docker' ? plan.ollama.port
-    : (state.ollama && state.ollama.mode === 'docker' ? state.ollama.port : null);
+  const ollama = [plan.ollama, state.ollama].find(one => one && one.mode === 'docker') || { port: null };
   const ollamaCpuPort = plan.ollamaCpu ? plan.ollamaCpu.port
     : (state.ollamaCpu && state.ollamaCpu.port) || null;
   const vllm = plan.vllm || (state.vllm && state.vllm.port ? state.vllm : null);
@@ -826,7 +867,8 @@ async function startLocalServicesLocked(plan) {
   if (services.length || startsVllm || !await fs.pathExists(composePath())) {
     await fs.ensureDir(localHome());
     await fs.writeFile(composePath(), renderCompose({
-      postgresPort, ollamaPort, ollamaCpuPort, vllm, mail, standalone: composeKind() === 'standalone',
+      postgresPort, ollamaPort: ollama.port, ollamaImage: ollama.image, ollamaCard: ollama.card, ollamaCpuPort, vllm, mail,
+      standalone: composeKind() === 'standalone',
     }));
   }
   if (plan.bundle) importBundle(plan.bundle, plan);
@@ -841,7 +883,8 @@ async function startLocalServicesLocked(plan) {
   }
   if (plan.ollama) {
     await waitForHttp(`${plan.ollama.baseUrl}/api/tags`, response => response.status === 200, 120000, 'OLLAMA_NOT_READY');
-    state.ollama = { mode: plan.ollama.mode, port: plan.ollama.port, image: plan.ollama.mode === 'docker' ? OLLAMA_IMAGE : null };
+    const { mode, port, image = null, card = false } = plan.ollama;
+    state.ollama = { mode, port, image, card };
   }
   if (plan.ollamaCpu) {
     await waitForHttp(`${plan.ollamaCpu.baseUrl}/api/tags`, response => response.status === 200, 120000, 'OLLAMA_NOT_READY');
@@ -1031,6 +1074,25 @@ async function removeLocalHomeKeepingLock() {
   }
 }
 
+// The Ollama this computer uses, by the record of the local services.
+const ollamaUrlOf = state => (state.ollama && state.ollama.port ? `http://127.0.0.1:${state.ollama.port}` : NATIVE_OLLAMA_URL);
+
+// An edition for a computer without a graphics card is one GGUF file: Ollama is made to run it under `model`.
+async function runModelFile(baseUrl, model, { dir, files }) {
+  if (fakeServices()) return;
+  const [[name, { sha256 }]] = Object.entries(files);
+  await serveFile(baseUrl, model, path.join(dir, name), sha256);
+}
+
+// Whether Ollama runs the GGUF file of an edition as `model`: { reached, runs }.
+async function runsModelFile(baseUrl, model, { files }) {
+  try {
+    return { reached: true, runs: await modelFileOf(baseUrl, model) === Object.values(files)[0].sha256 };
+  } catch {
+    return { reached: false, runs: false };
+  }
+}
+
 // Ollama models: which of the wanted ones are missing.
 async function missingModels(baseUrl, models) {
   if (fakeServices()) return [];
@@ -1072,6 +1134,10 @@ module.exports = {
   portIsFree,
   renderCompose,
   modelServerSpec,
+  ollamaUrlOf,
+  ollamaAction,
+  runModelFile,
+  runsModelFile,
   serviceImages,
   servedAs,
   databaseNameFor,

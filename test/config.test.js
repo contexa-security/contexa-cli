@@ -74,7 +74,7 @@ test('ollama: Contexa database, SHADOW mode, Ollama chat and embeddings, no API 
           ollama: {
             'context-length': 16384,
             'max-context-length': 16384,
-            'disable-thinking-patterns': 'qwen3.*,contexa-guard.*',
+            'disable-thinking-patterns': 'qwen3.*,contexa-l.*',
           },
         },
       },

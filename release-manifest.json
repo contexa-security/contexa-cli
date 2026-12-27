@@ -10,7 +10,7 @@
   "starter": {
     "groupId": "ai.ctxa",
     "artifactId": "spring-boot-starter-contexa",
-    "version": "0.3.0"
+    "version": "0.4.0"
   },
   "dependencyVersions": {
     "springAiBom": "2.1.0",

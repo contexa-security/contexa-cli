@@ -41,6 +41,7 @@ const {
 } = require('../src/core/docker');
 const { canonicalBoundaryPath } = require('../src/core/project');
 const {
+  COMPUTER_WITH_CARD,
   createSandbox,
   cliEnv,
   runCliSync,
@@ -115,6 +116,7 @@ test('init prints the complete plan before the first filesystem mutation', async
     CONTEXA_TEST_LOCAL_SERVICES: 'fake',
     CONTEXA_TEST_DEPENDENCY_CHECK: 'pass',
     CONTEXA_TEST_JAVA_VERSION: '17',
+    CONTEXA_TEST_HARDWARE_PROBE: JSON.stringify(COMPUTER_WITH_CARD),
   };
   const savedEnv = Object.fromEntries(Object.keys(hooks).map(name => [name, process.env[name]]));
   let planSeen = false;

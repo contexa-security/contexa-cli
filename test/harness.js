@@ -9,7 +9,8 @@
 //   - real OPENAI_API_KEY / ANTHROPIC_API_KEY values are replaced with fake ones,
 //   - CONTEXA_TEST_LOCAL_SERVICES=fake, CONTEXA_TEST_DEPENDENCY_CHECK=pass,
 //     CONTEXA_TEST_JAVA_VERSION=17 keep Docker,
-//     Gradle/Maven, Java and the network out of the run.
+//     Gradle/Maven, Java and the network out of the run,
+//   - the computer has a graphics card of 8 GB, whatever the one that runs the tests has.
 
 const crypto = require('node:crypto');
 const fs = require('fs-extra');
@@ -23,6 +24,16 @@ const CLI_PATH = path.join(ROOT, 'src', 'index.js');
 const FAKE_KEYS = Object.freeze({
   OPENAI_API_KEY: 'sk-test-fake-openai-key-0000',
   ANTHROPIC_API_KEY: 'sk-ant-test-fake-anthropic-key-0000',
+});
+
+const COMPUTER_WITH_CARD = Object.freeze({
+  platform: 'win32', arch: 'x64', isAppleSilicon: false,
+  hostRamGb: 64, dockerVmRamGb: 32, effectiveRamGb: 32, diskFreeGb: 100,
+  nvidiaGpu: true, nvidiaGpuName: 'NVIDIA GeForce RTX 4060', nvidiaVramGb: 8,
+  dockerCli: true, dockerDaemon: true, dockerComposeV2: true, dockerNvidiaRuntime: true,
+});
+const COMPUTER_WITHOUT_CARD = Object.freeze({
+  ...COMPUTER_WITH_CARD, nvidiaGpu: false, nvidiaGpuName: null, nvidiaVramGb: 0, dockerNvidiaRuntime: false,
 });
 
 // Values from the developer's shell that would change what the CLI writes or where it looks.
@@ -85,6 +96,7 @@ function cliEnv(sandbox, overrides = {}) {
   setVariable(env, 'CONTEXA_TEST_LOCAL_SERVICES', 'fake');
   setVariable(env, 'CONTEXA_TEST_DEPENDENCY_CHECK', 'pass');
   setVariable(env, 'CONTEXA_TEST_JAVA_VERSION', '17');
+  setVariable(env, 'CONTEXA_TEST_HARDWARE_PROBE', JSON.stringify(COMPUTER_WITH_CARD));
   // With Java 17 the CLI also asks Java for native.encoding (MS949 on a Korean Windows PC) and
   // warns when it is not UTF-8; tests decide the encoding themselves.
   for (const [name, value] of Object.entries(overrides)) setVariable(env, name, value);
@@ -242,6 +254,8 @@ module.exports = {
   ROOT,
   CLI_PATH,
   FAKE_KEYS,
+  COMPUTER_WITH_CARD,
+  COMPUTER_WITHOUT_CARD,
   createSandbox,
   contexaHome,
   localStatePath,

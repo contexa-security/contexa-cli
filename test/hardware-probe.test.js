@@ -12,11 +12,14 @@ const {
   freeDiskGbFor,
   readEffectiveDiskFreeGb,
   evaluateDedicatedEligibility,
+  graphicsForDecisions,
   probeHardware,
 } = require('../src/core/hardware-probe');
 const { buildContexaSettings, providerKey } = require('../src/core/injector/config');
 const local = require('../src/core/local-infra');
 const {
+  COMPUTER_WITH_CARD,
+  COMPUTER_WITHOUT_CARD,
   createSandbox,
   cliEnv,
   runCliSync,
@@ -31,7 +34,7 @@ const DB = {
   password: 'contexa',
 };
 
-test('evaluateDedicatedEligibility selects all 4 tiers and rejects insufficient hardware/disk', () => {
+test('evaluateDedicatedEligibility selects all 3 tiers and rejects insufficient hardware/disk', () => {
   const gpu16 = evaluateDedicatedEligibility({
     platform: 'linux', arch: 'x64', isAppleSilicon: false,
     hostRamGb: 32, dockerVmRamGb: 32, effectiveRamGb: 32, diskFreeGb: 40,
@@ -62,7 +65,17 @@ test('evaluateDedicatedEligibility selects all 4 tiers and rejects insufficient 
     nvidiaGpu: true, nvidiaGpuName: 'RTX 4090', nvidiaVramGb: 24,
     dockerCli: true, dockerDaemon: true, dockerComposeV2: true, dockerNvidiaRuntime: true,
   });
-  assert.equal(littleDisk.tier, 'ollama_cpu_16g', 'the model server and its base model need more than 30 GB of disk');
+  assert.equal(littleDisk.eligible, false, 'the model server and its base model need more than 30 GB of disk');
+  assert.match(littleDisk.summary, /disk 30GB$/, 'and the disk is named as the reason');
+
+  const cardWithImage = {
+    platform: 'win32', arch: 'x64', isAppleSilicon: false,
+    hostRamGb: 64, dockerVmRamGb: 32, effectiveRamGb: 32, diskFreeGb: 22,
+    nvidiaGpu: true, nvidiaGpuName: 'RTX 4060', nvidiaVramGb: 8,
+    dockerCli: true, dockerDaemon: true, dockerComposeV2: true, dockerNvidiaRuntime: true, modelServerImage: true,
+  };
+  assert.equal(evaluateDedicatedEligibility(cardWithImage).tier, 'vllm_gpu_8g', 'an image that is here needs no room again');
+  assert.equal(evaluateDedicatedEligibility({ ...cardWithImage, modelServerImage: false }).eligible, false);
 
   const apple = evaluateDedicatedEligibility({
     platform: 'darwin', arch: 'arm64', isAppleSilicon: true,
@@ -74,24 +87,9 @@ test('evaluateDedicatedEligibility selects all 4 tiers and rejects insufficient 
   assert.equal(apple.tier, 'ollama_apple_silicon');
   assert.equal(apple.tierSpec.engine, 'ollama');
 
-  const cpu16 = evaluateDedicatedEligibility({
-    platform: 'linux', arch: 'x64', isAppleSilicon: false,
-    hostRamGb: 32, dockerVmRamGb: 24, effectiveRamGb: 24, diskFreeGb: 25,
-    nvidiaGpu: false, nvidiaGpuName: null, nvidiaVramGb: 0,
-    dockerCli: true, dockerDaemon: true, dockerComposeV2: true, dockerNvidiaRuntime: false,
-  });
-  assert.equal(cpu16.eligible, true);
-  assert.equal(cpu16.tier, 'ollama_cpu_16g');
-  assert.equal(cpu16.tierSpec.cpuAsyncSafeTimeout, true);
-
-  const lowRam = evaluateDedicatedEligibility({
-    platform: 'win32', arch: 'x64', isAppleSilicon: false,
-    hostRamGb: 8, dockerVmRamGb: 4, effectiveRamGb: 4, diskFreeGb: 50,
-    nvidiaGpu: false, nvidiaGpuName: null, nvidiaVramGb: 0,
-    dockerCli: true, dockerDaemon: true, dockerComposeV2: true, dockerNvidiaRuntime: false,
-  });
-  assert.equal(lowRam.eligible, false);
-  assert.equal(lowRam.reasonCode, 'INSUFFICIENT_HARDWARE');
+  const processorOnly = evaluateDedicatedEligibility(COMPUTER_WITHOUT_CARD);
+  assert.equal(processorOnly.eligible, false, 'no amount of memory makes a processor fast enough');
+  assert.equal(processorOnly.reasonCode, 'INSUFFICIENT_HARDWARE');
 
   const lowDisk = evaluateDedicatedEligibility({
     platform: 'linux', arch: 'x64', isAppleSilicon: false,
@@ -101,6 +99,16 @@ test('evaluateDedicatedEligibility selects all 4 tiers and rejects insufficient 
   });
   assert.equal(lowDisk.eligible, false);
   assert.equal(lowDisk.reasonCode, 'INSUFFICIENT_DISK');
+});
+
+test('a model that decides runs on an NVIDIA card or on Apple Silicon, in Docker only where a container reaches the card', () => {
+  const mac = { ...COMPUTER_WITHOUT_CARD, platform: 'darwin', arch: 'arm64', isAppleSilicon: true, hostRamGb: 16 };
+  assert.equal(graphicsForDecisions(COMPUTER_WITH_CARD), 'docker');
+  assert.equal(graphicsForDecisions({ ...COMPUTER_WITH_CARD, dockerNvidiaRuntime: false }), 'native');
+  assert.equal(graphicsForDecisions({ ...COMPUTER_WITH_CARD, nvidiaVramGb: 6 }), null);
+  assert.equal(graphicsForDecisions(mac), 'native');
+  assert.equal(graphicsForDecisions({ ...mac, hostRamGb: 8 }), null);
+  assert.equal(graphicsForDecisions(COMPUTER_WITHOUT_CARD), null);
 });
 
 test('readHostRamGb reads Linux /proc/meminfo MemAvailable and freeDiskGbFor guards Node < 18.15', () => {
@@ -114,7 +122,7 @@ test('readHostRamGb reads Linux /proc/meminfo MemAvailable and freeDiskGbFor gua
   assert.equal(winFree, 8, 'Windows checks SystemDrive alongside project drive and takes the minimum');
 });
 
-test('buildContexaSettings generates isolated dedicated 8GB, hybrid, and CPU GGUF configs', () => {
+test('buildContexaSettings generates isolated dedicated 8GB, hybrid, and Mac GGUF configs', () => {
   const dedicated8g = buildContexaSettings({
     database: DB,
     provider: 'dedicated',
@@ -162,22 +170,20 @@ test('buildContexaSettings generates isolated dedicated 8GB, hybrid, and CPU GGU
   assert.equal(hybrid.spring.ai.anthropic['api-key'], '${ANTHROPIC_API_KEY:}');
   assert.deepEqual(providerKey('hybrid'), { property: 'spring.ai.anthropic.api-key', env: 'ANTHROPIC_API_KEY' });
 
-  const cpuGguf = buildContexaSettings({
+  const macGguf = buildContexaSettings({
     database: DB,
     provider: 'dedicated',
     ollamaBaseUrl: 'http://127.0.0.1:11434',
-    dedicatedTierSpec: catalog.tiers.ollama_cpu_16g,
-    chatModel: 'contexa-guard-4b:q4_k_m',
-    embeddingModel: 'mxbai-embed-large',
+    dedicatedTierSpec: catalog.tiers.ollama_apple_silicon,
+    chatModel: 'contexa-l1',
+    embeddingModel: 'bge-m3',
     hostOwnsDatabase: false,
   });
-  assert.equal(cpuGguf.contexa.llm.chat.ollama.model, 'contexa-guard-4b:q4_k_m');
-  assert.equal(cpuGguf.contexa.llm['model-capabilities'].ollama['context-length'], 16384);
-  assert.equal(cpuGguf.contexa.llm['model-capabilities'].ollama['max-context-length'], 16384);
-  assert.equal(cpuGguf.contexa.llm['model-capabilities'].ollama['disable-thinking-patterns'], 'qwen3.*,contexa-guard.*');
-  assert.equal(cpuGguf.contexa.security.tiered.layer1.timeout['total-ms'], 135000);
-  assert.equal(cpuGguf.contexa.security.zerotrust.protectable['escalate-high-risk-async-to-sync'], false);
-  assert.equal(cpuGguf.contexa.security.zerotrust.agent?.['escalate-high-risk-async-to-sync'], undefined);
+  assert.equal(macGguf.contexa.llm.chat.ollama.model, 'contexa-l1');
+  assert.equal(macGguf.contexa.llm['model-capabilities'].ollama['context-length'], 16384);
+  assert.equal(macGguf.contexa.llm['model-capabilities'].ollama['max-context-length'], 16384);
+  assert.equal(macGguf.contexa.llm['model-capabilities'].ollama['disable-thinking-patterns'], 'qwen3.*,contexa-l.*');
+  assert.equal(macGguf.contexa.security.zerotrust.protectable, undefined, 'how high-risk requests are held stays as Contexa has it');
 });
 
 test('renderCompose emits vLLM with the installed adapter, CPU-only Ollama (52434+, isolated ollama-cpu-data), and OLLAMA_MAX_LOADED_MODELS=2', () => {
@@ -220,6 +226,8 @@ test('renderCompose emits vLLM with the installed adapter, CPU-only Ollama (5243
   assert.equal(gpu16.image, 'vllm/vllm-openai:v0.35.0', 'the official image, pinned');
   assert.equal(gpu16.build, undefined);
   assert.doesNotMatch(gpu16.command, /--quantization|--enforce-eager/);
+  assert.match(gpu16.command, /--load-format safetensors/, 'no other format is read, whatever lies beside the files');
+  assert.doesNotMatch(command, /--load-format/, 'the quantization made at the start brings its own loader');
 
   const unknown = yaml.load(local.renderCompose({ vllm: { port: 18100 } })).services.vllm;
   assert.equal(unknown.container_name, local.VLLM_CONTAINER, 'enough to take a server down whose state file is gone');

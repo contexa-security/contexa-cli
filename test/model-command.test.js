@@ -2,7 +2,7 @@
 
 // `contexa model install / verify / status / rollback` as child processes on fake local services (no Docker, no GPU).
 // The model server is a small HTTP server of the test. A published release is downloaded from another one, in this process,
-// because the catalog of this version names no release yet.
+// so that no test reaches Hugging Face.
 
 const test = require('node:test');
 const assert = require('node:assert/strict');
@@ -15,6 +15,7 @@ const yaml = require('js-yaml');
 const {
   contexaHome, createGradleProject, createSandbox, cliEnv, localStatePath, runCli, runCliSync, snapshotDirectory,
 } = require('./harness');
+const { tensorsFile } = require('./model-fixtures');
 
 const GPU_8G = {
   platform: 'win32', arch: 'x64', isAppleSilicon: false,
@@ -29,7 +30,7 @@ const sha256 = data => crypto.createHash('sha256').update(data).digest('hex');
 function adapterFiles(seed, config = {}) {
   return {
     'adapter_config.json': Buffer.from(JSON.stringify({ peft_type: 'LORA', base_model_name_or_path: BASE_MODEL, r: 32, ...config })),
-    'adapter_model.safetensors': Buffer.from(`weights of ${seed} `.repeat(200)),
+    'adapter_model.safetensors': tensorsFile(`weights of ${seed} `.repeat(200)),
   };
 }
 
@@ -198,14 +199,23 @@ test('verify and status before any installation say so and name the next command
   assert.deepEqual(await snapshotDirectory(sandbox.root), before, 'neither command changed anything');
 });
 
-test('install without --adapter changes nothing while no edition is published, and names --adapter', async t => {
+test('install without --adapter changes nothing while the catalog names no edition', async t => {
   const { sandbox, project } = await newProject(t);
   const before = await snapshotDirectory(sandbox.root);
-  const result = runCliSync(['model', 'install', '--yes', '--dir', project], { env: gpuEnv(sandbox) });
-  assert.equal(result.code, 1, result.output);
-  assert.match(result.stderr, /MODEL_NOT_PUBLISHED/);
-  assert.match(result.stderr, /--adapter/);
+  const { runInstall } = require('../src/commands/model');
+  await withEnvironment(gpuEnv(sandbox), () => assert.rejects(runInstall({ dir: project, yes: true }, {}), { code: 'MODEL_NOT_PUBLISHED' }));
   assert.deepEqual(await snapshotDirectory(sandbox.root), before);
+});
+
+test('the catalog names a release that is complete in every form', () => {
+  const { catalog } = require('../src/core/hardware-probe');
+  const store = require('../src/core/model-store');
+  const { release } = catalog.adapter;
+  for (const form of Object.values(catalog.tiers).map(tier => tier.form)) {
+    const source = store.releaseSource(release, form);
+    assert.equal(source.edition, release.commit, form);
+    assert.ok(Object.keys(source.files).length > 0, form);
+  }
 });
 
 test('install says exactly what is missing on this computer and gives no command of another tool to type', async t => {
@@ -224,6 +234,7 @@ test('install says exactly what is missing on this computer and gives no command
   assert.match(missing({ dockerNvidiaRuntime: false }), /Docker cannot use the graphics card/);
   assert.match(missing({ nvidiaGpu: false, nvidiaVramGb: 0 }), /NVIDIA graphics card with 8 GB/);
   assert.match(missing({ diskFreeGb: 20 }), /36 GB of free disk space \(20 GB are free\)/);
+  assert.match(missing({ diskFreeGb: 9, modelServerImage: true }), /10 GB of free disk space \(9 GB are free\)/);
   assert.deepEqual(await snapshotDirectory(sandbox.root), before);
 
   for (const language of ['en', 'ko']) {
@@ -421,7 +432,8 @@ test('a published edition is downloaded at its commit and used only when every f
     repository: 'example/adapter', commit, files: Object.fromEntries(Object.entries(files).map(([name, data]) => [name, sha256(data)])),
   };
   const { runInstall } = require('../src/commands/model');
-  const values = gpuEnv(sandbox, { HF_ENDPOINT: hub.url });
+  // A card of 16 GB or more runs the adapter; what an 8 GB card downloads is in model-merged.test.js.
+  const values = gpuEnv(sandbox, { HF_ENDPOINT: hub.url, CONTEXA_TEST_HARDWARE_PROBE: JSON.stringify({ ...GPU_8G, nvidiaVramGb: 16 }) });
   const run = catalogRelease => withEnvironment(values, () => runInstall({ dir: project, yes: true }, catalogRelease));
 
   const projectBefore = await snapshotDirectory(project);

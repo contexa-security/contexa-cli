@@ -4,23 +4,40 @@
   "adapter": {
     "baseModel": "Qwen/Qwen3-4B-Instruct-2507",
     "baseRevision": "cdbee75f17c01a7cc42f958dc650907174af0554",
+    "baseShape": { "model_type": "qwen3", "hidden_size": 2560, "num_hidden_layers": 36 },
     "release": {
-      "repository": "",
-      "commit": "",
-      "files": {}
+      "repository": "contexa/contexa-community-4b",
+      "commit": "9d3a9f389d1c022ca21fde036b5c3e4c72f65a03",
+      "files": {
+        "adapter_config.json": "47ae349ce2db67ab409443d201500b4f5e94df95c42c5f4ec86bccf107925ec3",
+        "adapter_model.safetensors": "74075033ea166ad6ea0df747a41a70f314b9e0cb61d8907d1265741043e7f2c7"
+      },
+      "merged4bit": {
+        "chat_template.jinja": "64f85b198065d0fba2a81f37e10ed68161ce2c19a754c7100e67e0ca2ee9c326",
+        "config.json": "cb330d04b9a110b5fe67fde55c273af4f5a7b6153c59a1185a9d814239ac2b14",
+        "generation_config.json": "75d6b14d23a4022f8f6a0f0e29e5bb865e6cf92a26be10e54db21dbe3775c4fc",
+        "model.safetensors": "b5fd4e12ab2015a597bc84b64977d31e68b6ee33772714a5f34a3e32d100a537",
+        "tokenizer.json": "aeb13307a71acd8fe81861d94ad54ab689df773318809eed3cbe794b4492dae4",
+        "tokenizer_config.json": "a62ff0a2472a0fa1b8eaabcb57c59b58afa42a22831dc141400b6e0cf2b65ce3"
+      },
+      "gguf": {
+        "contexa-l1-Q4_K_M.gguf": "17b4131d9c6fb60c064168fa52a59dae7ab8ae7a2114e67d8f6bc90b399e848e"
+      }
     }
   },
   "requirements": {
     "minGpu16gVramGb": 15.5,
     "minGpu8gVramGb": 7.5,
     "minGpuRamGb": 12,
-    "minCpuOrAppleRamGb": 16,
+    "minAppleRamGb": 16,
     "minDiskFreeGb": 10,
-    "minDiskFreeVllmGb": 36
+    "minDiskFreeVllmGb": 36,
+    "vllmImageGb": 26
   },
   "tiers": {
     "vllm_gpu_16g": {
       "id": "vllm_gpu_16g",
+      "form": "adapter",
       "engine": "vllm",
       "profile": "SERVER_GPU",
       "vllmImage": "vllm/vllm-openai:v0.35.0",
@@ -38,6 +55,7 @@
     },
     "vllm_gpu_8g": {
       "id": "vllm_gpu_8g",
+      "form": "merged-4bit",
       "engine": "vllm",
       "profile": "LOCAL_8GB",
       "vllmImage": "vllm/vllm-openai:v0.35.0",
@@ -51,29 +69,19 @@
       "enforceEager": true,
       "embeddingModel": "bge-m3",
       "embeddingCpuOnly": true,
-      "approxDownloadGb": 18
+      "approxDownloadGb": 18,
+      "mergedDownloadGb": 13
     },
     "ollama_apple_silicon": {
       "id": "ollama_apple_silicon",
+      "form": "gguf",
       "engine": "ollama",
       "profile": "LOCAL_8GB",
-      "chatModel": "contexa-guard-4b:q4_k_m",
+      "chatModel": "contexa-l1",
       "embeddingModel": "bge-m3",
       "legacyEmbeddingModel": "mxbai-embed-large",
       "preferNativeOllama": true,
-      "cpuAsyncSafeTimeout": false,
       "approxDownloadGb": 3.8
-    },
-    "ollama_cpu_16g": {
-      "id": "ollama_cpu_16g",
-      "engine": "ollama",
-      "profile": "LOCAL_8GB",
-      "chatModel": "contexa-guard-4b:q4_k_m",
-      "embeddingModel": "mxbai-embed-large",
-      "legacyEmbeddingModel": "mxbai-embed-large",
-      "preferNativeOllama": true,
-      "cpuAsyncSafeTimeout": true,
-      "approxDownloadGb": 3.3
     }
   }
 }

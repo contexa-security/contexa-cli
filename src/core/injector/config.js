@@ -218,16 +218,12 @@ function buildContexaSettings(options) {
       put('contexa.llm.embedding.ollama.model', embeddingModel);
       put('contexa.llm.model-capabilities.ollama.context-length', 16384);
       put('contexa.llm.model-capabilities.ollama.max-context-length', 16384);
-      put('contexa.llm.model-capabilities.ollama.disable-thinking-patterns', 'qwen3.*,contexa-guard.*');
+      put('contexa.llm.model-capabilities.ollama.disable-thinking-patterns', 'qwen3.*,contexa-l.*');
       if (provider === 'ollama' || isDedicated) {
         put('contexa.security.plane.llm-timeout.provider-call-timeout-ms', 120000);
         put('contexa.security.tiered.layer1.max-output-tokens', 512);
         put('contexa.security.tiered.layer1.timeout.llm-ms', 120000);
         put('contexa.security.tiered.layer2.timeout-ms', 120000);
-        if (dedicatedTierSpec && dedicatedTierSpec.cpuAsyncSafeTimeout) {
-          put('contexa.security.tiered.layer1.timeout.total-ms', 135000);
-          put('contexa.security.zerotrust.protectable.escalate-high-risk-async-to-sync', false);
-        }
       }
     }
   }
@@ -292,4 +288,5 @@ module.exports = {
   providerKey,
   hostUsesOpenAi,
   DEDICATED_MODEL,
+  OPENAI_EMBEDDING_MODEL,
 };

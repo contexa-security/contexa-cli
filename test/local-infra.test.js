@@ -84,6 +84,21 @@ test('renderCompose leaves out what the plan does not need', () => {
   const ollamaOnly = yaml.load(local.renderCompose({ postgresPort: null, ollamaPort: 11434, mail: null }));
   assert.deepEqual(Object.keys(ollamaOnly.services), ['ollama']);
   assert.deepEqual(ollamaOnly.services.ollama.ports, ['127.0.0.1:11434:11434']);
+  assert.equal(ollamaOnly.services.ollama.deploy, undefined, 'embeddings need no graphics card');
+});
+
+test('an Ollama that decides gets the graphics card, and the version its projects were set up with stays', () => {
+  const earlier = 'ollama/ollama:0.18.2';
+  const { ollama } = yaml.load(local.renderCompose({ ollamaPort: 51434, ollamaImage: earlier, ollamaCard: true, mail: null })).services;
+  assert.equal(ollama.image, earlier);
+  assert.deepEqual(ollama.deploy.resources.reservations.devices, [{ driver: 'nvidia', count: 1, capabilities: ['gpu'] }]);
+  assert.equal(ollama.restart, 'unless-stopped');
+
+  const running = { exists: true, owned: true, running: true, image: earlier, card: false };
+  assert.equal(local.ollamaAction(running, true), 'replace');
+  assert.equal(local.ollamaAction(running, false), 'reuse', 'one that only makes embeddings is left alone');
+  assert.equal(local.ollamaAction({ ...running, card: true }, true), 'reuse');
+  assert.equal(local.ollamaAction({ ...running, running: false }, true), 'start');
 });
 
 // --- one database per project ----------------------------------------------------------------

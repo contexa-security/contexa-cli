@@ -22,10 +22,22 @@ const NOWHERE = 'http://127.0.0.1:9';
 const sha256 = data => crypto.createHash('sha256').update(data).digest('hex');
 const gitBlob = data => crypto.createHash('sha1').update(`blob ${data.length}\0`).update(data).digest('hex');
 
+// A file of the safetensors format with one tensor, whose bytes are the text.
+function tensorsFile(text) {
+  const data = Buffer.from(text);
+  const header = Buffer.from(JSON.stringify({ weight: { dtype: 'U8', shape: [data.length], data_offsets: [0, data.length] } }));
+  const length = Buffer.alloc(8);
+  length.writeBigUInt64LE(BigInt(header.length));
+  return Buffer.concat([length, header, data]);
+}
+
+// What Python's pickle writes for a small object (protocol 4).
+const PICKLE = Buffer.from('80049517000000000000007d948c06776569676874945d94284b014b024b0365732e', 'hex');
+
 function adapterFiles(seed, config = {}) {
   return {
     'adapter_config.json': Buffer.from(JSON.stringify({ peft_type: 'LORA', base_model_name_or_path: BASE_MODEL, r: 32, ...config })),
-    'adapter_model.safetensors': Buffer.from(`weights of ${seed} `.repeat(200)),
+    'adapter_model.safetensors': tensorsFile(`weights of ${seed} `.repeat(200)),
   };
 }
 
@@ -33,6 +45,23 @@ async function writeFiles(folder, files) {
   for (const [name, data] of Object.entries(files)) await fs.outputFile(path.join(folder, ...name.split('/')), data);
   return folder;
 }
+
+// A merged model made 4 bits, by the files the server reads. `config` changes its description.
+function mergedFiles(seed, config = {}) {
+  return {
+    'chat_template.jinja': Buffer.from('{{ messages }}'),
+    'config.json': Buffer.from(JSON.stringify({
+      model_type: 'qwen3', hidden_size: 2560, num_hidden_layers: 36,
+      quantization_config: { quant_method: 'compressed-tensors', config_groups: { group_0: { weights: { num_bits: 4 } } } },
+      ...config,
+    })),
+    'model.safetensors': tensorsFile(`merged weights of ${seed} `.repeat(200)),
+    'tokenizer.json': Buffer.from('{"version":"1.0"}'),
+    'tokenizer_config.json': Buffer.from('{}'),
+  };
+}
+
+const mergedFolder = (sandbox, seed, config) => writeFiles(path.join(sandbox.root, `merged-${seed}`), mergedFiles(seed, config));
 
 const adapterFolder = (sandbox, seed) => writeFiles(path.join(sandbox.root, `adapter-${seed}`), adapterFiles(seed));
 
@@ -74,5 +103,6 @@ async function listen(t, handler) {
 }
 
 module.exports = {
-  BASE_MODEL, GPU_8G, active, adapterFiles, adapterFolder, computer, gitBlob, listen, modelsHome, sha256, writeFiles,
+  BASE_MODEL, GPU_8G, PICKLE, active, adapterFiles, adapterFolder, computer, gitBlob, listen, mergedFiles, mergedFolder, modelsHome,
+  sha256, tensorsFile, writeFiles,
 };

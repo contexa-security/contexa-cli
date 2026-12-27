@@ -2,8 +2,8 @@
 
 // A bundle: everything `contexa model install` downloads, as files in one folder, for a computer without the internet.
 //
-//   adapter/      the two files of the installed edition
-//   base/         the base model, in the folders of the cache the model server reads
+//   adapter/      the files of the installed edition
+//   base/         the base model, in the folders of the cache the model server reads; not there for a merged model
 //   embedding/    the embedding model, in the folders of Ollama's own store
 //   images/       the Docker images of the services, one file each
 //   bundle.json   what the bundle is for, and the sha256 and size of every other file
@@ -30,11 +30,12 @@ const LIST = 'bundle.json';
 const PARTS = ['adapter', 'base', 'embedding', 'images'];
 const GIB = 1024 ** 3;
 
-// What this version of the CLI installs on a tier. A bundle is for exactly this.
-function contents(tierSpec) {
-  const spec = local.modelServerSpec(tierSpec);
+// What this version of the CLI installs on a tier for an edition of that form. A bundle is for exactly this.
+function contents(tierSpec, form = store.ADAPTER) {
+  const spec = local.modelServerSpec(tierSpec, { form });
   return {
     tier: spec.id,
+    form,
     baseModel: spec.baseModel,
     baseRevision: spec.baseRevision,
     embeddingModel: spec.embeddingModel,
@@ -167,11 +168,11 @@ async function take(dir, file, fetch) {
 async function createBundle({ out, record, state, spinner }) {
   const tierSpec = catalog.tiers[state.vllm.tier];
   if (!tierSpec || !local.servedAs(state.vllm, tierSpec)) throw modelError('MODEL_SERVER_OUTDATED', 'models.error.serverOutdated');
-  const wanted = contents(tierSpec);
+  const wanted = contents(tierSpec, record.form);
   await claimFolder(out);
 
   say(spinner, 'models.step.bundleListing');
-  const base = await baseFiles(wanted);
+  const base = wanted.baseModel ? await baseFiles(wanted) : [];
   const imageSizes = Object.entries(wanted.images).map(([, image]) => {
     if (imageBytes(image) === null) {
       // The one image that is built on this computer cannot be downloaded.
@@ -241,7 +242,7 @@ async function openBundle(folder, tierSpec) {
   const dir = path.resolve(folder);
   const list = await fs.readJson(path.join(dir, LIST)).catch(() => null);
   if (!list || list.kind !== KIND || !list.finished || !list.files) throw modelError('MODEL_BUNDLE_UNFINISHED', 'models.error.bundleUnfinished', dir);
-  const wanted = contents(tierSpec);
+  const wanted = contents(tierSpec, list.form);
   if (list.tier !== wanted.tier && catalog.tiers[list.tier]) {
     throw modelError('MODEL_BUNDLE_OTHER_COMPUTER', 'models.error.bundleComputer', t(`models.tier.${list.tier}`), t(`models.tier.${wanted.tier}`));
   }
@@ -262,7 +263,7 @@ async function checkBundle(bundle, spinner) {
   if (wrong.length) throw modelError('MODEL_BUNDLE_DAMAGED', 'models.error.bundleDamaged', wrong.join(', '));
 }
 
-// The bundle's adapter as a source of model-store, under the edition name it had on the first computer.
+// The bundle's edition as a source of model-store, under the edition name it had on the first computer.
 async function bundleSource(bundle) {
   const source = await store.folderSource(path.join(bundle.dir, 'adapter'));
   return {

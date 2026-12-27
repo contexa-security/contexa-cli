@@ -1,6 +1,6 @@
 'use strict';
 
-// 1-second pre-menu hardware probe and 4-tier eligibility gate for Contexa Dedicated sLLM.
+// 1-second pre-menu hardware probe and 3-tier eligibility gate for Contexa Dedicated sLLM.
 // Keeps the existing single "AI model provider" prompt screen and never modifies any file when
 // the host falls short of the recommended specification.
 
@@ -8,11 +8,12 @@ const { spawnSync } = require('child_process');
 const nodeFs = require('fs');
 const os = require('os');
 const path = require('path');
-const { composeKind, dockerTry, isDockerCliInstalled, isDockerDaemonRunning } = require('./docker');
+const { composeKind, dockerTry, imageBytes, isDockerCliInstalled, isDockerDaemonRunning } = require('./docker');
 const catalog = require('./model-catalog.json');
 
 const GIB = 1024 ** 3;
 const PROBE_TIMEOUT_MS = 2500;
+const RECOMMENDED = 'NVIDIA GPU 8GB+ with Docker, RAM 12GB+, Disk 36GB+';
 
 function roundGb(value) {
   return Number.isFinite(value) && value >= 0 ? Math.round(value * 10) / 10 : 0;
@@ -129,6 +130,7 @@ function probeHardware(options = {}) {
         dockerDaemon: Boolean(parsed.dockerDaemon),
         dockerComposeV2: Boolean(parsed.dockerComposeV2),
         dockerNvidiaRuntime: Boolean(parsed.dockerNvidiaRuntime),
+        modelServerImage: Boolean(parsed.modelServerImage),
       };
     } catch { /* fall through to live probe */ }
   }
@@ -161,19 +163,42 @@ function probeHardware(options = {}) {
     dockerDaemon: docker.daemon,
     dockerComposeV2: docker.composeV2,
     dockerNvidiaRuntime: docker.nvidiaRuntime,
+    modelServerImage: docker.nvidiaRuntime && imageBytes(catalog.tiers.vllm_gpu_16g.vllmImage) !== null,
   };
 }
 
-// Evaluates local host eligibility for Contexa Dedicated sLLM across 4 deployment tiers:
+// The free space the model server needs: its image, the base model (8 GB) and the embedding model. An image that is here already,
+// as after an installation that stopped at a later step, needs no room again.
+function diskForModelServer(hw) {
+  const { minDiskFreeVllmGb, vllmImageGb } = catalog.requirements;
+  return hw.modelServerImage ? minDiskFreeVllmGb - vllmImageGb : minDiskFreeVllmGb;
+}
+
+// Where a model that decides can use the graphics hardware of this computer: 'docker' when a container reaches the NVIDIA card,
+// 'native' when only an Ollama outside Docker does (Docker cannot use the card; on a Mac it never can), null when there is only the
+// processor. A decision reads a prompt of thousands of tokens, which takes a processor tens of seconds: too slow for a request that
+// waits for it. So no model that decides is offered there.
+function graphicsForDecisions(hw) {
+  const req = catalog.requirements;
+  if (hw.nvidiaGpu && hw.nvidiaVramGb >= req.minGpu8gVramGb) return hw.dockerNvidiaRuntime ? 'docker' : 'native';
+  if (hw.isAppleSilicon && hw.hostRamGb >= req.minAppleRamGb) return 'native';
+  return null;
+}
+
+// What there is instead, for the message that says so.
+function graphicsSummary(hw) {
+  if (hw.nvidiaGpu) return `${hw.nvidiaGpuName || 'NVIDIA'} ${hw.nvidiaVramGb}GB`;
+  return hw.isAppleSilicon ? `Apple Silicon ${hw.hostRamGb}GB RAM` : 'no NVIDIA GPU';
+}
+
+// Evaluates local host eligibility for Contexa Dedicated sLLM across 3 deployment tiers:
 //   1. NVIDIA 16GB+ GPU (Docker Compose v2 + nvidia runtime) -> vLLM 4B (16K ctx) + GPU bge-m3
 //   2. NVIDIA 8GB+ GPU (Docker Compose v2 + nvidia runtime, RAM >= 12GB) -> vLLM 4B in 4 bits (FP8 KV) + CPU Ollama bge-m3
 //   3. Apple Silicon (RAM >= 16GB) -> Ollama 4B-GGUF + bge-m3
-//   4. CPU-only (RAM >= 16GB, disk >= 10GB) -> Ollama 4B-GGUF + mxbai-embed-large
 function evaluateDedicatedEligibility(hw) {
   const req = catalog.requirements;
   const diskOk = hw.diskFreeGb === null || hw.diskFreeGb >= req.minDiskFreeGb;
-  // The model server's image (26 GB on disk), the base model (8 GB) and the embedding model.
-  const diskVllmOk = hw.diskFreeGb === null || hw.diskFreeGb >= req.minDiskFreeVllmGb;
+  const diskVllmOk = hw.diskFreeGb === null || hw.diskFreeGb >= diskForModelServer(hw);
 
   if (!diskOk) {
     return {
@@ -182,7 +207,7 @@ function evaluateDedicatedEligibility(hw) {
       tierSpec: null,
       reasonCode: 'INSUFFICIENT_DISK',
       summary: `disk ${hw.diskFreeGb}GB < ${req.minDiskFreeGb}GB`,
-      recommendedSpec: 'NVIDIA GPU 8GB+ or Apple Silicon / RAM 16GB+, Disk 10GB+',
+      recommendedSpec: RECOMMENDED,
     };
   }
 
@@ -214,7 +239,7 @@ function evaluateDedicatedEligibility(hw) {
     };
   }
 
-  if (hw.isAppleSilicon && hw.hostRamGb >= req.minCpuOrAppleRamGb) {
+  if (hw.isAppleSilicon && hw.hostRamGb >= req.minAppleRamGb) {
     const spec = catalog.tiers.ollama_apple_silicon;
     return {
       eligible: true,
@@ -222,18 +247,6 @@ function evaluateDedicatedEligibility(hw) {
       tierSpec: spec,
       reasonCode: 'OK_APPLE_SILICON',
       summary: `Apple Silicon ${hw.hostRamGb}GB RAM -> Ollama 4B-GGUF`,
-      recommendedSpec: null,
-    };
-  }
-
-  if (hw.effectiveRamGb >= req.minCpuOrAppleRamGb) {
-    const spec = catalog.tiers.ollama_cpu_16g;
-    return {
-      eligible: true,
-      tier: spec.id,
-      tierSpec: spec,
-      reasonCode: 'OK_CPU_16G',
-      summary: `RAM ${hw.effectiveRamGb}GB -> Ollama 4B-GGUF (CPU)`,
       recommendedSpec: null,
     };
   }
@@ -246,8 +259,8 @@ function evaluateDedicatedEligibility(hw) {
     tier: null,
     tierSpec: null,
     reasonCode: 'INSUFFICIENT_HARDWARE',
-    summary: gpuNote,
-    recommendedSpec: 'NVIDIA GPU 8GB+ or Apple Silicon / RAM 16GB+, Disk 10GB+',
+    summary: diskVllmOk ? gpuNote : `${gpuNote}, disk ${hw.diskFreeGb}GB`,
+    recommendedSpec: RECOMMENDED,
   };
 }
 
@@ -263,8 +276,8 @@ function modelServerGaps(hw) {
     if (!hw.dockerNvidiaRuntime) gaps.push({ key: 'models.need.dockerGpu' });
   }
   if (hw.effectiveRamGb < req.minGpuRamGb) gaps.push({ key: 'models.need.memory', args: [req.minGpuRamGb, hw.effectiveRamGb] });
-  if (hw.diskFreeGb !== null && hw.diskFreeGb < req.minDiskFreeVllmGb) {
-    gaps.push({ key: 'models.need.disk', args: [req.minDiskFreeVllmGb, hw.diskFreeGb] });
+  if (hw.diskFreeGb !== null && hw.diskFreeGb < diskForModelServer(hw)) {
+    gaps.push({ key: 'models.need.disk', args: [diskForModelServer(hw), hw.diskFreeGb] });
   }
   return gaps;
 }
@@ -278,5 +291,7 @@ module.exports = {
   probeDockerCapabilities,
   probeHardware,
   evaluateDedicatedEligibility,
+  graphicsForDecisions,
+  graphicsSummary,
   modelServerGaps,
 };

@@ -12,6 +12,7 @@ const yaml = require('js-yaml');
 const { spawnSync } = require('node:child_process');
 
 const {
+  COMPUTER_WITHOUT_CARD,
   createSandbox,
   localStatePath,
   cliEnv,
@@ -544,12 +545,47 @@ test('--mode and --ownership that disagree: MODE_CONFLICT before any folder is l
   assert.equal(await fs.pathExists(localStatePath(sandbox)), false, 'nothing was prepared on the computer either');
 });
 
+test('a computer without a graphics card: no model that decides is set up on it, and nothing changes before another one is named', async t => {
+  const sandbox = await sandboxFor(t, 'ctxa-flow-no-card-');
+  const project = await createGradleProject(sandbox.root, 'no-card-app');
+  const withoutCard = { CONTEXA_TEST_HARDWARE_PROBE: JSON.stringify(COMPUTER_WITHOUT_CARD) };
+  const before = await snapshotDirectory(project);
+  const empty = path.join(sandbox.root, 'empty');
+  await fs.ensureDir(empty);
+  for (const args of [[], ['--provider', 'ollama']]) {
+    for (const dir of [project, empty]) {
+      const refused = await init(dir, sandbox, args, withoutCard);
+      assert.equal(refused.code, 1, refused.output);
+      assert.match(refused.stderr, /LOCAL_MODEL_NEEDS_GRAPHICS_CARD/);
+      assert.match(refused.stderr, /--provider openai or --provider anthropic.*--provider dedicated --llm-url http:\/\/host:18100/);
+    }
+  }
+  assert.deepEqual(await snapshotDirectory(project), before);
+  assert.deepEqual(await fs.readdir(empty), [], 'no sample application was made');
+
+  const hosted = await init(project, sandbox, ['--provider', 'openai'], withoutCard);
+  assert.equal(hosted.code, 0, hosted.output);
+  assert.match(hosted.stdout, /send what Contexa reads about a request to OpenAI/);
+
+  // Set up on a computer that had a card, or with an earlier version: it goes on, and says how slow that is.
+  const kept = await createGradleProject(sandbox.root, 'ollama-app');
+  const first = await init(kept, sandbox);
+  assert.equal(first.code, 0, first.output);
+  assert.doesNotMatch(first.stdout, /decides on the processor|send what Contexa reads/);
+  const again = await init(kept, sandbox, [], withoutCard);
+  assert.equal(again.code, 0, again.output);
+  assert.match(again.stdout, /This Ollama decides on the processor: one decision takes tens of seconds/);
+  assert.equal(readConfig(kept).contexa.llm.selection.chat.priority, 'ollama');
+});
+
 test('--provider openai with OPENAI_API_KEY: OpenAI starter and settings, key left to the environment', async t => {
   const sandbox = await sandboxFor(t, 'ctxa-flow-openai-');
   const project = await createGradleProject(sandbox.root, 'openai-app');
   const result = await init(project, sandbox, ['--provider', 'openai']);
   assert.equal(result.code, 0, result.output);
   assert.match(result.stdout, /OPENAI_API_KEY/);
+  assert.match(result.stdout, /text-embedding-3-small/, 'the embedding model the settings name');
+  assert.doesNotMatch(result.stdout, /mxbai/);
   const build = await fs.readFile(path.join(project, 'build.gradle'), 'utf8');
   assert.match(build, /spring-ai-starter-model-openai/);
   assert.doesNotMatch(build, /spring-ai-starter-model-ollama|spring-ai-starter-model-anthropic/);

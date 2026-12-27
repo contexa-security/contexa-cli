@@ -8,7 +8,9 @@ const assert = require('node:assert/strict');
 const fs = require('fs-extra');
 const path = require('node:path');
 
-const { adapterFiles, adapterFolder, active, computer, listen, sha256, writeFiles } = require('./model-fixtures');
+const {
+  PICKLE, adapterFiles, adapterFolder, active, computer, listen, mergedFiles, mergedFolder, sha256, tensorsFile, writeFiles,
+} = require('./model-fixtures');
 
 const REPOSITORY = 'example/contexa-l1';
 const COMMIT = 'd'.repeat(40);
@@ -91,20 +93,22 @@ test('publish uploads the adapter, the card and what else is given, and prints t
   const { sandbox, card, adapter, publish } = await publisher(t);
   const hub = await huggingFace(t, { partsFrom: 4000 });
   const given = {
-    merged: { 'config.json': Buffer.from('{}'), 'model.safetensors': Buffer.from('merged '.repeat(600)), '.cache/x': Buffer.from('no') },
+    merged: { 'config.json': Buffer.from('{}'), 'model.safetensors': tensorsFile('merged '.repeat(600)), '.cache/x': Buffer.from('no') },
     report: { 'gate.md': Buffer.from('# Results'), 'runs/one.json': Buffer.from('{"ok":true}') },
     gguf: { 'contexa-l1-q4.gguf': Buffer.from('gguf '.repeat(50)) },
   };
   for (const [name, files] of Object.entries(given)) await writeFiles(path.join(sandbox.root, name), files);
   const result = withoutToken(await publish(hub, ['--yes', '--adapter', adapter, '--card', card,
-    '--merged', path.join(sandbox.root, 'merged'), '--gguf', path.join(sandbox.root, 'gguf', 'contexa-l1-q4.gguf'),
+    '--merged-4bit', await mergedFolder(sandbox, 'one'), '--merged', path.join(sandbox.root, 'merged'), '--gguf', path.join(sandbox.root, 'gguf', 'contexa-l1-q4.gguf'),
     '--report', path.join(sandbox.root, 'report')]));
   assert.equal(result.code, 0, result.output);
 
   const files = adapterFiles('one');
+  const merged4bit = mergedFiles('one');
   const expected = {
     'README.md': await fs.readFile(card),
     ...files,
+    ...Object.fromEntries(Object.entries(merged4bit).map(([name, data]) => [`merged-4bit/${name}`, data])),
     'merged/config.json': given.merged['config.json'],
     'merged/model.safetensors': given.merged['model.safetensors'],
     'gguf/contexa-l1-q4.gguf': given.gguf['contexa-l1-q4.gguf'],
@@ -125,7 +129,7 @@ test('publish uploads the adapter, the card and what else is given, and prints t
     }
     assert.match(result.stdout, new RegExp(`${sha256(data)}`), `the sha256 of ${value.path} is shown`);
   }
-  const [parts] = hub.to('/complete').map(call => JSON.parse(call.text));
+  const parts = hub.to('/complete').map(call => JSON.parse(call.text)).find(call => call.oid === sha256(expected['merged/model.safetensors']));
   assert.deepEqual(parts, {
     oid: sha256(expected['merged/model.safetensors']),
     parts: [1, 2, 3].map(number => ({ partNumber: number, etag: `"etag-${number}"` })),
@@ -138,9 +142,14 @@ test('publish uploads the adapter, the card and what else is given, and prints t
   }
   const { release } = JSON.parse(result.stdout.slice(result.stdout.indexOf('{'), result.stdout.lastIndexOf('}') + 1));
   assert.deepEqual(release, {
-    repository: REPOSITORY, commit: COMMIT, files: Object.fromEntries(Object.entries(files).map(([name, data]) => [name, sha256(data)])),
+    repository: REPOSITORY,
+    commit: COMMIT,
+    files: Object.fromEntries(Object.entries(files).map(([name, data]) => [name, sha256(data)])),
+    merged4bit: Object.fromEntries(Object.entries(merged4bit).map(([name, data]) => [name, sha256(data)])),
+    gguf: { 'contexa-l1-q4.gguf': sha256(given.gguf['contexa-l1-q4.gguf']) },
   });
-  assert.equal(require('../src/core/model-store').releaseSource(release).edition, COMMIT, 'install takes this release as it is');
+  const { releaseSource } = require('../src/core/model-store');
+  for (const form of ['adapter', 'merged-4bit', 'gguf']) assert.equal(releaseSource(release, form).edition, COMMIT, `install takes this release as it is (${form})`);
 });
 
 test('publish takes the installed edition when no adapter is named, and reads the token Hugging Face\'s tools saved', async t => {
@@ -219,4 +228,36 @@ test('what Hugging Face refuses is told without the token, and nothing is commit
   assert.equal(failed.code, 1, failed.output);
   assert.match(failed.stderr, /MODEL_PUBLISH_FAILED .*Invalid metadata in README\.md/);
   assert.doesNotMatch(failed.stdout, /"commit"/);
+});
+
+test('publish names both folders when only the merged model is installed, and takes no other folder for it', async t => {
+  const machine = await publisher(t);
+  const { sandbox, card, adapter, project, publish } = machine;
+  const hub = await huggingFace(t);
+  const installed = await machine.run(['model', 'install', '--yes', '--adapter', await mergedFolder(sandbox, 'one'), '--dir', project]);
+  assert.equal(installed.code, 0, installed.output);
+  const alone = withoutToken(await publish(hub, ['--yes', '--card', card]));
+  assert.equal(alone.code, 1, alone.output);
+  assert.match(alone.stderr, /MODEL_ADAPTER_REQUIRED .*--adapter .*--merged-4bit/);
+  const swapped = withoutToken(await publish(hub, ['--yes', '--card', card, '--adapter', adapter, '--merged-4bit', adapter]));
+  assert.equal(swapped.code, 1, swapped.output);
+  assert.match(swapped.stderr, /MODEL_ADAPTER_UNFIT/);
+  assert.equal(hub.commit(), undefined, 'nothing was uploaded');
+});
+
+test('publish puts nothing before others that runs code when it is read, whatever its name says', async t => {
+  const { sandbox, card, adapter, publish } = await publisher(t);
+  const hub = await huggingFace(t);
+  const merged = path.join(sandbox.root, 'merged');
+  await writeFiles(merged, { 'config.json': Buffer.from('{}'), 'pytorch_model.bin': PICKLE });
+  const named = withoutToken(await publish(hub, ['--yes', '--card', card, '--adapter', adapter, '--merged', merged]));
+  assert.equal(named.code, 1, named.output);
+  assert.match(named.stderr, /MODEL_PUBLISH_RUNS_CODE .*merged\/pytorch_model\.bin/);
+
+  await fs.remove(path.join(merged, 'pytorch_model.bin'));
+  await writeFiles(merged, { 'model.safetensors': PICKLE });
+  const disguised = withoutToken(await publish(hub, ['--yes', '--card', card, '--adapter', adapter, '--merged', merged]));
+  assert.equal(disguised.code, 1, disguised.output);
+  assert.match(disguised.stderr, /MODEL_FILE_NOT_TENSORS .*model\.safetensors/);
+  assert.deepEqual(hub.calls, [], 'Hugging Face was not asked for anything');
 });
