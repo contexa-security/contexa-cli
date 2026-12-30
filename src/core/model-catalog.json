@@ -1,27 +1,27 @@
 {
   "schemaVersion": 1,
-  "catalogVersion": "0.5.0",
+  "catalogVersion": "0.5.2",
   "adapter": {
     "baseModel": "Qwen/Qwen3-4B-Instruct-2507",
     "baseRevision": "cdbee75f17c01a7cc42f958dc650907174af0554",
     "baseShape": { "model_type": "qwen3", "hidden_size": 2560, "num_hidden_layers": 36 },
     "release": {
       "repository": "contexa/contexa-community-4b",
-      "commit": "9d3a9f389d1c022ca21fde036b5c3e4c72f65a03",
+      "commit": "4014eb445c181fa8305839293e0ce775af356708",
       "files": {
-        "adapter_config.json": "47ae349ce2db67ab409443d201500b4f5e94df95c42c5f4ec86bccf107925ec3",
-        "adapter_model.safetensors": "74075033ea166ad6ea0df747a41a70f314b9e0cb61d8907d1265741043e7f2c7"
+        "adapter_config.json": "e535d314469363531037b0799db641805e95d1281e5d2db7ce4ff59c756dfe91",
+        "adapter_model.safetensors": "eaf1d29a91f9e2148792a2530e2e07bf4a5972a3e65b0a3d3d4c1ee94acae777"
       },
       "merged4bit": {
         "chat_template.jinja": "64f85b198065d0fba2a81f37e10ed68161ce2c19a754c7100e67e0ca2ee9c326",
         "config.json": "cb330d04b9a110b5fe67fde55c273af4f5a7b6153c59a1185a9d814239ac2b14",
         "generation_config.json": "75d6b14d23a4022f8f6a0f0e29e5bb865e6cf92a26be10e54db21dbe3775c4fc",
-        "model.safetensors": "b5fd4e12ab2015a597bc84b64977d31e68b6ee33772714a5f34a3e32d100a537",
+        "model.safetensors": "f60df52db9bcdc9871c8bea4d7ced37c49f5b517eb3387e9b9d9992b5b633e69",
         "tokenizer.json": "aeb13307a71acd8fe81861d94ad54ab689df773318809eed3cbe794b4492dae4",
         "tokenizer_config.json": "a62ff0a2472a0fa1b8eaabcb57c59b58afa42a22831dc141400b6e0cf2b65ce3"
       },
       "gguf": {
-        "contexa-l1-Q4_K_M.gguf": "17b4131d9c6fb60c064168fa52a59dae7ab8ae7a2114e67d8f6bc90b399e848e"
+        "contexa-l1-Q4_K_M.gguf": "32e13a1c435b838b313feb90c0c8d57d75005b4887fec300e90a86830de1f2f5"
       }
     }
   },
