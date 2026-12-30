@@ -155,7 +155,7 @@ Docker. A graphics card of 8 GB runs it merged into that model and made 4 bits b
 
 The model is published as [contexa/contexa-community-4b](https://huggingface.co/contexa/contexa-community-4b). Its page says how it
 was measured and where it is weak. It is free of charge for the internal business operations of you and your company, under the
-[PolyForm Internal Use License 1.0.0](https://polyformproject.org/licenses/internal-use/1.0.0), and is made for Contexa 0.4.0 or later.
+[PolyForm Internal Use License 1.0.0](https://polyformproject.org/licenses/internal-use/1.0.0), and is made for the Contexa version this command adds.
 
 ```bash
 cd your-spring-boot-project
