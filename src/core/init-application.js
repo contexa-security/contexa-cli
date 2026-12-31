@@ -73,7 +73,8 @@ const {
   catalog, evaluateDedicatedEligibility, graphicsForDecisions, graphicsSummary, probeHardware,
 } = require('./hardware-probe');
 const local = require('./local-infra');
-const { GGUF, activeModel } = require('./model-store');
+const { modelToInstall } = require('./model-install');
+const { GGUF, activeModel, releaseSource } = require('./model-store');
 const { pullOllamaModelWithProgress } = require('./ollama');
 const { checkDependencies, runCommandText } = require('./build-tool');
 const { hasCredential, readCredential, saveCredential, credentialsPath } = require('./credentials');
@@ -278,7 +279,7 @@ function resolveDedicatedContext(opts, installRoot, interactive, previousProvide
 }
 
 const MODEL_NOT_INSTALLED = {
-  code: 'DEDICATED_MODEL_NOT_INSTALLED', error: 'init.error.dedicatedNotInstalled', choice: 'init.prompt.provider.notInstalled',
+  code: 'DEDICATED_MODEL_NOT_INSTALLED', error: 'init.error.dedicatedNotInstalled',
 };
 const MODEL_NOT_PUBLISHED = {
   code: 'DEDICATED_MODEL_NOT_PUBLISHED', error: 'init.error.dedicatedNotPublished', choice: 'init.prompt.provider.notPublished',
@@ -317,7 +318,9 @@ function openAiInUse(project, hostFiles) {
 
 // The model that decides runs on a graphics card or somewhere else, never on the processor of this computer. A project that was set
 // up with Ollama before keeps it, and is told how slow that is. Without a question a new project gets the Contexa model when this
-// computer has it (or --llm-url names a server of it), and a general model in Ollama otherwise.
+// computer has it (or --llm-url names a server of it), and a general model in Ollama otherwise. In a terminal the model can be chosen
+// before it is on this computer: init then installs the published edition, after the plan was agreed to. A script downloads nothing
+// of that size unasked: it is told the command that installs it.
 async function chooseProvider(opts, previous, interactive, dedicatedContext) {
   const { hardware, eligibility } = dedicatedContext;
   const problem = eligibility && eligibility.eligible ? modelProblem(dedicatedContext) : null;
@@ -329,13 +332,16 @@ async function chooseProvider(opts, previous, interactive, dedicatedContext) {
     if (isDedicatedProvider(asked) && !eligibility.eligible) {
       throw initError('DEDICATED_HARDWARE_INELIGIBLE', 'init.error.dedicatedIneligible', eligibility.summary, eligibility.recommendedSpec);
     }
-    if (isDedicatedProvider(asked) && problem) throw initError(problem.code, problem.error);
+    if (isDedicatedProvider(asked) && problem && !(interactive && problem === MODEL_NOT_INSTALLED)) {
+      throw initError(problem.code, problem.error);
+    }
     if (asked === 'ollama' && !ollamaDecides) {
       throw initError('LOCAL_MODEL_NEEDS_GRAPHICS_CARD', 'init.error.localNeedsCard', graphicsSummary(hardware));
     }
     return asked;
   }
-  const usable = eligibility.eligible && !problem;
+  const installs = problem === MODEL_NOT_INSTALLED;
+  const usable = eligibility.eligible && (!problem || installs);
   const contexaChoices = [
     { name: t('init.prompt.provider.dedicated', eligibility.summary), value: 'dedicated',
       blocked: problem ? t(problem.choice)
@@ -346,7 +352,9 @@ async function chooseProvider(opts, previous, interactive, dedicatedContext) {
   ];
   const onCard = Boolean(graphicsForDecisions(hardware));
   const selectable = [
-    ...(usable ? contexaChoices.map(({ name, value }) => ({ name, value })) : []),
+    ...(usable ? contexaChoices.map(({ name, value }) => ({
+      name: installs ? `${name} - ${t('init.prompt.provider.installs')}` : name, value,
+    })) : []),
     ...(ollamaDecides ? [{ name: t(onCard ? 'init.prompt.provider.ollama' : 'init.prompt.provider.ollamaKept'), value: 'ollama' }] : []),
     { name: t('init.prompt.provider.openai'), value: 'openai' },
     { name: t('init.prompt.provider.anthropic'), value: 'anthropic' },
@@ -1020,7 +1028,19 @@ async function offerRun(context) {
 
 // --- main ------------------------------------------------------------------------------------
 
+// A model this run put in place is taken out again when a later step fails; the one of `contexa model install` (opts.model) is
+// taken out by that command.
 async function executeInit(opts) {
+  const run = { model: null, done: false };
+  try {
+    return await setUp(opts, run);
+  } catch (error) {
+    if (run.model && !run.done) await run.model.undo();
+    throw error;
+  }
+}
+
+async function setUp(opts, run) {
   const interactive = isInteractive(opts);
   console.log(chalk.cyan(`\n  Contexa ${releaseManifest.cliVersion} - ${t('init.title')}\n`));
   // The mode options are checked before any folder is looked at, so a contradiction changes nothing.
@@ -1059,9 +1079,14 @@ async function executeInit(opts) {
   const dedicatedContext = await contextFor(installRoot, previousProvider, project);
   let provider = await chooseProvider(opts, previousProvider, interactive, dedicatedContext);
   refuseSharedOpenAiConnection(provider, dedicatedContext);
+  if (!opts.model && isDedicatedProvider(provider) && modelProblem(dedicatedContext) === MODEL_NOT_INSTALLED) {
+    dedicatedContext.model = await modelToInstall(releaseSource(catalog.adapter.release, dedicatedContext.eligibility.tierSpec.form));
+    run.model = dedicatedContext.model;
+  }
   let resolved = await resolveLocalServices(opts, provider, interactive, previousProvider, dedicatedContext);
   if (resolved.switchProvider) {
     provider = resolved.switchProvider;
+    run.model = null;
     resolved = await resolveLocalServices(opts, provider, interactive, previousProvider, dedicatedContext);
   }
   const { plan, external, slow } = resolved;
@@ -1107,11 +1132,12 @@ async function executeInit(opts) {
     else if (plan.ollama.action !== 'start') missingModels = await local.missingModels(plan.ollama.baseUrl, wanted);
   }
 
+  const newModel = opts.model || run.model;
   const context = {
     installRoot, project, mainClass, securityMode, securityModeChoice, configPlan, provider,
     services: plan, external, models, apiKey, missingModels, existing, administrator, bootDefaultUser,
     dedicatedTierSpec, remoteLlmUrl: isDedicatedProvider(provider) ? dedicatedContext.remoteLlmUrl : null,
-    newModel: opts.model || null, slow,
+    newModel, slow,
     // This computer could run the Contexa model, and only the model is not there yet.
     dedicatedNext: provider === 'ollama' && Boolean(dedicatedContext.eligibility && dedicatedContext.eligibility.eligible)
       && modelProblem(dedicatedContext) === MODEL_NOT_INSTALLED && !dedicatedContext.openAiInUse,
@@ -1130,7 +1156,7 @@ async function executeInit(opts) {
 
   // Local services first: if they cannot be prepared, the project stays as it was. The model server reads its edition when
   // it starts, so a new edition is put in place before it.
-  if (opts.model) await opts.model.place(plan.vllm);
+  if (newModel) await newModel.place(plan.vllm);
   const prepared = await prepareLocalServices(plan, project, installRoot, provider, models, dedicatedTierSpec, dedicatedContext.model);
   const database = external || prepared.database;
   const dedicatedBaseUrl = isDedicatedProvider(provider)
@@ -1196,6 +1222,8 @@ async function executeInit(opts) {
   if (!external) {
     await local.registerProject(installRoot, { database: database && database.database, provider });
   }
+
+  run.done = true;
 
   // What the files say now: contexa overwrites neither a setting of the application nor a settings file edited by hand.
   context.saved = await projectSettings(project);

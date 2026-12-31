@@ -168,6 +168,10 @@ contexa model install   # downloads, checks and starts everything, and sets this
 contexa model verify    # checks the files, the server, this project's settings and one request
 ```
 
+No project yet, or no Contexa in it? `contexa init` is enough: where this computer can run the model, its question about the AI model
+offers it first, and choosing it downloads and installs the published edition in the same run. `contexa model install` does the same
+for a project that is there already, and also takes a newer edition, one of a subscription, or one from a folder or a bundle.
+
 | It needs | |
 |---|---|
 | Graphics card | NVIDIA with 8 GB of memory or more, and its driver |
