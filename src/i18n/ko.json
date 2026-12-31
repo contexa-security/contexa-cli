@@ -30,7 +30,7 @@
   "init.prompt.module": "이 빌드에 Spring Boot 앱이 여러 개 있습니다. 어느 앱에 Contexa를 붙일까요?",
   "init.prompt.mainClass": "@SpringBootApplication 클래스가 여러 개 있습니다. 앱을 시작하는 클래스는 어느 것인가요?",
   "init.prompt.provider": "Contexa가 쓸 AI 모델을 고르세요.",
-  "init.prompt.provider.dedicated": "Contexa 전용 sLLM - 로컬 Apache 2.0 보안 모델 ({0})",
+  "init.prompt.provider.dedicated": "Contexa 전용 sLLM - 로컬 보안 모델, PolyForm Internal Use 1.0.0 라이선스 ({0})",
   "init.prompt.provider.dedicatedDisabled": "권장 사양 필요: {0}",
   "init.prompt.provider.hybrid": "Contexa 하이브리드 - 전용 sLLM 1계층 + 클라우드 LLM 2계층 ({0})",
   "init.prompt.provider.hybridDisabled": "권장 사양 필요: {0}",
