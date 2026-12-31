@@ -34,7 +34,7 @@
   "init.prompt.provider.dedicatedDisabled": "requires {0}",
   "init.prompt.provider.hybrid": "Contexa Hybrid - Dedicated sLLM Layer 1 + Cloud LLM Layer 2 ({0})",
   "init.prompt.provider.hybridDisabled": "requires {0}",
-  "init.prompt.provider.notInstalled": "not installed yet: contexa model install",
+  "init.prompt.provider.installs": "choosing it downloads and installs it now",
   "init.prompt.provider.notPublished": "needs an NVIDIA graphics card with 8 GB for now; the file for a Mac is not published yet",
   "init.prompt.provider.ollama": "Ollama - a general model on this computer's graphics card, free, no API key; on a card of 8 GB one decision takes about 15 seconds",
   "init.prompt.provider.ollamaKept": "Ollama - as this project is set up now; without a graphics card one decision takes tens of seconds",

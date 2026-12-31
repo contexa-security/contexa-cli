@@ -34,7 +34,7 @@
   "init.prompt.provider.dedicatedDisabled": "권장 사양 필요: {0}",
   "init.prompt.provider.hybrid": "Contexa 하이브리드 - 전용 sLLM 1계층 + 클라우드 LLM 2계층 ({0})",
   "init.prompt.provider.hybridDisabled": "권장 사양 필요: {0}",
-  "init.prompt.provider.notInstalled": "아직 설치되지 않음: contexa model install",
+  "init.prompt.provider.installs": "선택하면 지금 내려받아 설치합니다",
   "init.prompt.provider.notPublished": "지금은 8GB 이상의 NVIDIA 그래픽카드가 필요함. Mac용 파일은 아직 공개되지 않음",
   "init.prompt.provider.ollama": "Ollama - 이 컴퓨터의 그래픽카드에서 범용 모델 실행, 무료, API 키 불필요. 메모리 8GB 카드에서는 판정 한 건에 약 15초",
   "init.prompt.provider.ollamaKept": "Ollama - 이 프로젝트가 지금 쓰는 모델. 그래픽카드가 없어 판정 한 건에 수십 초가 걸림",

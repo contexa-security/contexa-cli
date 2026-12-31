@@ -28,6 +28,7 @@ const { DEDICATED_MODEL } = require('../core/injector/config');
 const { INSTALL_MODES, loadManifest } = require('../core/manifest');
 const local = require('../core/local-infra');
 const { bundleSource, checkBundle, createBundle, openBundle } = require('../core/model-bundle');
+const { modelToInstall } = require('../core/model-install');
 const store = require('../core/model-store');
 const { configValue, modelSettingProblems, projectSettings } = require('../core/project-settings');
 const { findInstallRoot, print } = require('./doctor');
@@ -119,40 +120,12 @@ async function runInstall(opts, release = catalog.adapter.release) {
       : opts.subscription ? await store.subscriptionSource(opts.subscription, tierSpec.form) : store.releaseSource(release, tierSpec.form);
   if (!source) throw store.modelError('MODEL_NOT_PUBLISHED', 'models.error.notPublished');
 
-  const before = await store.modelState();
-  const wasThere = Boolean(await store.readEdition(source.edition));
-  let placed = false;
-  let serverChanged = false;
-  const model = {
-    edition: source.edition,
-    form: source.form,
-    dir: store.editionDir(source.edition),
-    from: source.origin.path || source.origin.repository,
-    rewritten: wasThere && !await store.isPlaced(source),
-    bundle,
-    // Called by init once everything was checked and agreed to, before the model server starts.
-    async place(serverPlan) {
-      const spinner = step(t('models.step.placing'));
-      try {
-        const { rank, files } = await store.placeEdition(source);
-        Object.assign(model, { rank, files });
-        placed = true;
-        await store.setModelState({
-          current: source.edition, previous: source.edition === before.current ? before.previous : before.current,
-        });
-      } catch (error) {
-        spinner.fail(t('models.step.placeFailed'));
-        throw error;
-      }
-      spinner.succeed(t('models.step.placed', source.edition));
-      serverChanged = Boolean(serverPlan && serverPlan.action !== 'reuse');
-    },
-  };
+  const model = await modelToInstall(source, bundle);
   let done;
   try {
     done = await executeInit({ dir, yes: opts.yes, ...await keptChoices(dir), model });
   } catch (error) {
-    if (placed) await undoInstall({ before, server: serverChanged ? server : undefined, edition: wasThere ? null : source.edition });
+    await model.undo();
     if (bundle && ['STARTER_UNAVAILABLE', 'DEPENDENCY_RESOLUTION_FAILED'].includes(error.code)) {
       error.messageKey = 'models.error.companyRepository';
       error.messageArgs = [error.messageArgs[0], JAVA_LIBRARIES];
@@ -168,24 +141,6 @@ async function runInstall(opts, release = catalog.adapter.release) {
     process.exitCode = 1;
   }
   console.log(chalk.white(`  ${t('models.install.next')}\n`));
-}
-
-// The edition that was in use is in use again, and the new one is not kept. `server` is what the model server was before
-// (null: there was none), or undefined when it was not touched. A step that fails here is told, not thrown: the reason the
-// installation failed is what the caller reports.
-async function undoInstall({ before, server, edition }) {
-  try {
-    await store.setModelState(before);
-    if (server !== undefined) await local.restoreVllm(server);
-    const kept = await store.readEdition(before.current);
-    if (kept && kept.form === store.GGUF) {
-      await local.runModelFile(local.ollamaUrlOf(await local.loadState()), DEDICATED_MODEL, kept).catch(() => {});
-    }
-    if (edition) await store.removeEdition(edition);
-    console.log(chalk.yellow(`  ! ${before.current ? t('models.undo.kept', before.current) : t('models.undo.none')}`));
-  } catch (error) {
-    console.log(chalk.red(`  x ${t('models.undo.failed', error.message)}`));
-  }
 }
 
 // --- the server and the project ---------------------------------------------------------------

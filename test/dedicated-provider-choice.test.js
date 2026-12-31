@@ -85,23 +85,27 @@ test('on a computer that meets the dedicated requirements, all five models are n
   assert.equal((await answerProviderQuestion(GPU_8G, '\n', 'openai')).provider, 'openai', 'the previous choice stays the default');
 });
 
-test('a computer that could run the dedicated model but has none installed is shown the command that installs it', async () => {
+test('a computer that can run the dedicated model but has none yet is offered it first, and told that choosing it installs it', async () => {
   const enter = await answerProviderQuestion(GPU_8G, '\n', null, null);
-  assert.equal(enter.provider, 'ollama');
-  assert.doesNotMatch(enter.screen, /\d\) Contexa (Dedicated|Hybrid)/);
-  assert.match(enter.screen, /Contexa Dedicated sLLM .* - not installed yet: contexa model install/);
+  assert.equal(enter.provider, 'dedicated');
+  assert.match(enter.screen, /1\) Contexa Dedicated sLLM .* - choosing it downloads and installs it now/);
+  assert.match(enter.screen, /2\) Contexa Hybrid .* - choosing it downloads and installs it now/);
+  assert.equal((await answerProviderQuestion(GPU_8G, '3\n', null, null)).provider, 'ollama');
+  assert.equal((await answerProviderQuestion(GPU_8G, '\n', 'ollama', null)).provider, 'ollama', 'a project keeps what it was set up with');
+  assert.doesNotMatch((await answerProviderQuestion(GPU_8G, '\n')).screen, /choosing it downloads/, 'an installed model is not downloaded again');
 });
 
-test('a Mac is offered the dedicated model only when the file for it is installed', async t => {
+test('a Mac runs the dedicated model from a file: without it choosing the model installs it, and a script is told the command', async t => {
   for (const model of [null, INSTALLED]) {
     const enter = await answerProviderQuestion(MAC, '\n', null, model);
-    assert.equal(enter.provider, 'ollama');
-    assert.doesNotMatch(enter.screen, /\d\) Contexa (Dedicated|Hybrid)/);
-    assert.match(enter.screen, /Contexa Dedicated sLLM .* - not installed yet: contexa model install/);
+    assert.equal(enter.provider, 'dedicated');
+    assert.match(enter.screen, /1\) Contexa Dedicated sLLM .* - choosing it downloads and installs it now/);
   }
   const file = { ...INSTALLED, form: 'gguf', rank: null };
-  assert.equal((await answerProviderQuestion(MAC, '\n', null, file)).provider, 'dedicated');
-  assert.equal((await answerProviderQuestion(GPU_8G, '\n', null, file)).provider, 'ollama', 'a graphics card runs another form');
+  const ready = await answerProviderQuestion(MAC, '\n', null, file);
+  assert.equal(ready.provider, 'dedicated');
+  assert.doesNotMatch(ready.screen, /choosing it downloads/);
+  assert.match((await answerProviderQuestion(GPU_8G, '\n', null, file)).screen, /choosing it downloads/, 'a graphics card runs another form');
   assert.equal((await answerProviderQuestion(NO_CARD, '\n', null, file)).provider, 'openai', 'a processor runs none');
   const sandbox = await createSandbox('ctxa-mac-');
   t.after(() => fs.remove(sandbox.root));
