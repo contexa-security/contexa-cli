@@ -27,6 +27,11 @@ Windows (PowerShell):
 irm https://install.ctxa.ai/install.ps1 | iex
 ```
 
+Both commands install the latest version, so there is no version to look up. Run the same command again to update.
+`contexa --version` prints the installed version, and the [list of releases](https://github.com/contexa-security/contexa-cli/releases)
+has the latest one at the top. To install another version, see
+[Versions](https://github.com/contexa-security/install-ctxa#versions).
+
 The installer verifies the signed release and its checksum before it replaces anything. Prebuilt
 binaries exist for Linux x64, macOS Apple Silicon and Windows x64.
 
