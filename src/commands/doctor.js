@@ -13,7 +13,7 @@ const { detectSpringProject } = require('../core/detector');
 const { bootSupport, javaMajorVersion } = require('../core/init-application');
 const { INSTALL_MODES, loadManifest, manifestPath } = require('../core/manifest');
 const { DEDICATED_MODEL, providerKey } = require('../core/injector/config');
-const { configSource, configValue, embeddingServer, projectSettings, resolvePlaceholder } = require('../core/project-settings');
+const { configSource, configValue, embeddingServer, parseJdbcUrl, projectSettings, resolvePlaceholder } = require('../core/project-settings');
 const { hasCredential, credentialsPath } = require('../core/credentials');
 const local = require('../core/local-infra');
 const { runCommandText } = require('../core/build-tool');
@@ -44,11 +44,6 @@ function tcpReachable(host, port, timeoutMs = 3000) {
     socket.once('connect', () => done(true));
     socket.once('error', () => done(false));
   });
-}
-
-function parseJdbcUrl(url) {
-  const match = String(url || '').match(/^jdbc:postgresql:\/\/([^:/?]+)(?::(\d+))?\/([^?]+)/);
-  return match ? { host: match[1], port: Number(match[2] || 5432), database: match[3] } : null;
 }
 
 async function runDoctor(opts) {
@@ -251,4 +246,3 @@ module.exports.projectSettings = projectSettings;
 module.exports.configValue = configValue;
 module.exports.print = print;
 module.exports.resolvePlaceholder = resolvePlaceholder;
-module.exports.parseJdbcUrl = parseJdbcUrl;

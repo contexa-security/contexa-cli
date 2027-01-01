@@ -311,4 +311,4 @@ async function finishInTerminal(context) {
   }
 }
 
-module.exports = { finishInTerminal, printDone, printSummary, firstSteps };
+module.exports = { DECISIONS, address, finishInTerminal, printDone, printSummary, firstSteps };

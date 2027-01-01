@@ -256,6 +256,32 @@ company.
 
 ---
 
+## Trying Contexa on your own application
+
+`contexa poc` takes you through a trial of two weeks or more in SHADOW mode, in which Contexa records what it would
+have decided and stops nobody. At the end you have a page with the result, and a file you can send to us if you like.
+
+```bash
+contexa poc start    # looks whether the project is ready, shows what the file will hold, and begins
+contexa poc status   # how far the trial is, and the one thing to do next
+contexa poc check    # a request that should be stopped, made by you with a test account
+contexa poc report   # the page for you and the file to send
+```
+
+- **What you do:** say of 35 decisions in the console whether they were right (Contexa picks some every day), and make
+  12 checks with test accounts. `contexa poc status` always names the next step.
+- **What the file holds:** how often circumstances came together ("from outside", "not assigned"), only those at least
+  three people share; the circumstances of decisions you marked as wrong, each of which you agree to; and counts. Every
+  word in it comes from [one list](src/core/poc/situation.js) in the source of this command.
+- **What it never holds:** names, accounts, addresses, times, documents, the text of a request, your notes, or the
+  answers of another company's model.
+- **The command sends nothing.** You read the file and mail it, or you do not.
+
+It only reads Contexa's own tables, through the `psql` in Docker, also when the database is your own (`--db-url`). The
+one thing it adds to the project is a setting in the file `contexa init` wrote, and `contexa reset` takes it away.
+
+---
+
 ## Other commands
 
 ```bash
@@ -283,6 +309,8 @@ any more, `contexa reset` offers to remove them (or use `contexa reset --service
 | `OLLAMA_MISSING` / `OLLAMA_NOT_ON_CARD` | Install Ollama from https://ollama.com/download and start it, or use `--provider openai`. Outside Docker it is needed where Docker does not reach the graphics card, as on a Mac |
 | `STARTER_UNAVAILABLE` | Your build cannot download the Contexa starter; check its network/proxy or repository settings |
 | You need the admin-console password | It was shown at the end of `contexa init` and is the value of `contexa.iam.seed.admin.password` in `~/.contexa/credentials.properties`. Contexa creates the account `admin` when the application starts as the same user on the same computer |
+| `POC_MODE` | The trial runs in SHADOW mode only. Switch the mode in the admin console, or set `contexa.security.zerotrust.mode: SHADOW` |
+| `POC_DATABASE` | `contexa poc` reads the records of your application: start Docker, and start the application once with Contexa |
 | The application does not start | Run `contexa doctor` |
 
 ---

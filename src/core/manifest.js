@@ -1530,6 +1530,7 @@ module.exports = {
   recordChange,
   recordInstallMetadata,
   sha256FileSync,
+  toRelative,
   calculateResourceDigest,
   calculateTransactionJournalDigest,
   projectOwnedPath,

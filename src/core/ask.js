@@ -49,8 +49,8 @@ class ChoicePrompt extends RawListPrompt {
 
 inquirer.registerPrompt(TYPE, ChoicePrompt);
 
-// `choices`: [{ value, label, note }], the recommended one first.
-async function ask(name, message, choices) {
+// `choices`: [{ value, label, note }], the recommended one first, or the likeliest one where nothing can be `recommended`.
+async function ask(name, message, choices, { recommended = true } = {}) {
   const answers = await inquirer.prompt([{
     type: TYPE,
     name,
@@ -58,7 +58,7 @@ async function ask(name, message, choices) {
     choices: choices.map(({ value, label, note }, index) => ({
       value,
       short: label,
-      name: [index === 0 ? t('ask.recommended', label) : label, note].filter(Boolean).join('\n'),
+      name: [index === 0 && recommended ? t('ask.recommended', label) : label, note].filter(Boolean).join('\n'),
     })),
   }]);
   return answers[name];

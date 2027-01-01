@@ -74,6 +74,11 @@ async function projectSettings(project) {
   return imported ? { settingsFile: fallbackFile, hostFiles, notLoaded: null } : { settingsFile: null, hostFiles, notLoaded: fallbackFile };
 }
 
+function parseJdbcUrl(url) {
+  const match = String(url || '').match(/^jdbc:postgresql:\/\/([^:/?]+)(?::(\d+))?\/([^?]+)/);
+  return match ? { host: match[1], port: Number(match[2] || 5432), database: match[3] } : null;
+}
+
 // The file a key takes its value from, by name; null when no file sets it.
 function configSource({ settingsFile, hostFiles }, dottedKey) {
   const file = [settingsFile, ...hostFiles].filter(Boolean).find(candidate => configValue(candidate, [], dottedKey) !== null);
@@ -136,4 +141,6 @@ async function modelSettingProblems(settings, { inOllama = false, serverUrl = nu
   return problems;
 }
 
-module.exports = { resolvePlaceholder, configValue, configSource, projectSettings, sameServer, embeddingServer, modelSettingProblems };
+module.exports = {
+  resolvePlaceholder, configValue, configSource, parseJdbcUrl, projectSettings, sameServer, embeddingServer, modelSettingProblems,
+};
