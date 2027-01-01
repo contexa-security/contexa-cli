@@ -70,6 +70,8 @@ async function planContexaConfig(projectDir, ownedPaths = new Set()) {
 
 // The dedicated model's served name, and the model of Layer 2 when the customer keeps a commercial one there.
 const DEDICATED_MODEL = 'contexa-l1';
+// What the name of the model ends in where it judges the requests of AI agents.
+const AGENTS_SUFFIX = '-agents';
 const HYBRID_L2_MODEL = '${CONTEXA_L2_MODEL:claude-sonnet-5-5}';
 
 // Whether the application already uses Spring AI's OpenAI connection. The dedicated model is reached through the same
@@ -96,6 +98,7 @@ function providerKey(provider, hybridL2Provider = 'anthropic') {
 //   ollamaEmbeddingBaseUrl: when a dedicated CPU-only Ollama container serves embeddings (8GB GPU tier)
 //   dedicatedBaseUrl: when a dedicated OpenAI-compatible sLLM (vLLM or --llm-url) serves security decisions
 //   dedicatedTierSpec: model-catalog tier specification for dedicated/hybrid
+//   dedicatedForAgents: the edition in use has an adapter of its own for the requests of agents
 //   hybridL2Provider: 'anthropic' | 'openai' when provider === 'hybrid'
 //   hostOwnsDatabase: the application has its own DataSource (true), has none (false), or it
 //     cannot be told from the files (null: a config server or a shared module may bring one)
@@ -112,6 +115,7 @@ function buildContexaSettings(options) {
     ollamaEmbeddingBaseUrl = null,
     dedicatedBaseUrl = null,
     dedicatedTierSpec = null,
+    dedicatedForAgents = false,
     hybridL2Provider = 'anthropic',
     chatModel,
     embeddingModel,
@@ -171,6 +175,11 @@ function buildContexaSettings(options) {
     // Layer 1 judges every request; only what it answers with ESCALATE goes to Layer 2.
     put('contexa.security.tiered.llm.layer1.model', l1Model);
     put('contexa.security.tiered.llm.layer2.model', l2Model);
+    if (dedicatedForAgents) {
+      put('contexa.security.tiered.llm.layer1.agent-model', `${l1Model}${AGENTS_SUFFIX}`);
+      // A commercial model in Layer 2 judges the requests of agents there too.
+      if (provider !== 'hybrid') put('contexa.security.tiered.llm.layer2.agent-model', `${l2Model}${AGENTS_SUFFIX}`);
+    }
     if (provider === 'hybrid') {
       put('contexa.llm.bindings.chat.second-pass.bean-name', 'anthropicChatModel');
       put('contexa.llm.bindings.chat.second-pass.provider', 'anthropic');
@@ -287,6 +296,7 @@ module.exports = {
   writeContexaConfig,
   providerKey,
   hostUsesOpenAi,
+  AGENTS_SUFFIX,
   DEDICATED_MODEL,
   OPENAI_EMBEDDING_MODEL,
 };

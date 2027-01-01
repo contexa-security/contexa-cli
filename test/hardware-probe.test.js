@@ -208,7 +208,7 @@ test('renderCompose emits vLLM with the installed adapter, CPU-only Ollama (5243
   assert.deepEqual(compose.services.vllm.ports, ['127.0.0.1:18100:8000']);
   const { command, build, image, volumes } = compose.services.vllm;
   assert.match(command, /^--model Qwen\/Qwen3-4B-Instruct-2507 --revision cdbee75f17c01a7cc42f958dc650907174af0554 --quantization bitsandbytes /);
-  assert.match(command, /--enable-lora --max-loras 1 --max-lora-rank 32 --lora-modules contexa-l1=\/contexa\/models\/a1a1a1a1a1a1 /);
+  assert.match(command, /--enable-lora --max-loras 2 --max-lora-rank 32 --lora-modules contexa-l1=\/contexa\/models\/a1a1a1a1a1a1 contexa-l1-agents=\/contexa\/models\/a1a1a1a1a1a1 /);
   assert.match(command, /--kv-cache-dtype fp8 --gpu-memory-utilization 0\.8 --max-model-len 10240 --max-num-seqs 4 --enable-prefix-caching/);
   assert.match(command, /--enforce-eager$/);
   // The 4-bit parts are built into the image by Compose; the name carries the versions, so a new version is a new image.

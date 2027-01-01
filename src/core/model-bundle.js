@@ -225,6 +225,7 @@ async function createBundle({ out, record, state, spinner }) {
     schemaVersion: 1, kind: KIND, finished: true,
     cliVersion: releaseManifest.cliVersion, createdAt: new Date().toISOString(),
     edition: record.edition, origin: repository ? { repository, commit } : null,
+    ...(record.minimumContexa ? { minimumContexa: record.minimumContexa } : {}),
     ...wanted, files,
   };
   await fs.writeFile(path.join(out, LIST), JSON.stringify(list, null, 2) + '\n');
@@ -269,6 +270,7 @@ async function bundleSource(bundle) {
   return {
     ...source,
     edition: store.isEditionName(bundle.edition) ? bundle.edition : source.edition,
+    minimumContexa: bundle.minimumContexa || null,
     origin: { type: 'bundle', path: bundle.dir, ...bundle.origin },
   };
 }

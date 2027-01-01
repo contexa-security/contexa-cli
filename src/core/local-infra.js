@@ -22,6 +22,7 @@ const path = require('path');
 const {
   composeKind, dockerCompose, dockerTry, dockerWork, imageBytes, isDockerCliInstalled, isDockerDaemonRunning,
 } = require('./docker');
+const { AGENTS_SUFFIX } = require('./injector/config');
 const { processIsRunning } = require('./manifest');
 const { modelFileOf, serveFile } = require('./ollama');
 const { osContexaHome } = require('./project');
@@ -265,7 +266,8 @@ function dockerStatus() {
 //   needOllamaCpu: dedicated 8GB GPU tier isolates bge-m3 embeddings onto a CPU-only Ollama container
 //   needVllm: dedicated/hybrid GPU tier runs local vLLM with the installed edition of the Contexa model
 //   vllmTierSpec: tier specification from model-catalog.json when needVllm is true
-//   vllmAdapter: the edition the server has to run, { edition, dir, form, rank }; `rewritten` when its files were damaged and are
+//   vllmAdapter: the edition the server has to run, { edition, dir, form, rank }, with `agents` when it has an adapter of its own
+//     for the requests of agents; `rewritten` when its files were damaged and are
 //     put in place again, so a server that runs it already has to load it anew; `bundle` when it is installed without the
 //     internet: images and models then come from that bundle
 //   needPostgres: false when the project uses a PostgreSQL of its own (--db-url)
@@ -483,14 +485,19 @@ function servedAs(server, tierSpec) {
 
 // A merged model in 4 bits (model-store.js): the server runs the edition's folder itself.
 const isMerged = adapter => Boolean(adapter && adapter.form === 'merged-4bit');
+// Two adapters that come with the 4-bit base model they are laid on.
+const bringsBase = adapter => Boolean(adapter && adapter.form === 'adapters-4bit');
 
 // How a tier is served: the catalog's base model, unless the tier has one of its own (the same model in another form). A merged
-// model needs neither a base model nor what the official image leaves out.
+// model needs neither a base model nor what the official image leaves out, and neither do adapters that bring their own.
 function modelServerSpec(tierSpec, adapter) {
   const spec = { ...adapterBase, ...tierSpec };
-  if (!isMerged(adapter)) return spec;
+  if (!isMerged(adapter) && !bringsBase(adapter)) return spec;
   return {
     ...spec, baseModel: null, baseRevision: null, quantization: null, vllmPlugins: [],
+    // Measured on a card of 8 GB, one request after another: an adapter laid on the model takes 5.25 s in this mode and 2.25 s
+    // without it, and fits the card either way.
+    ...(bringsBase(adapter) ? { enforceEager: false } : {}),
     approxDownloadGb: tierSpec.mergedDownloadGb || tierSpec.approxDownloadGb,
   };
 }
@@ -508,17 +515,22 @@ function vllmImage(spec) {
   return `contexa-local-vllm:${spec.vllmImage.replace(/^.*:v?/, '')}-${versions}`;
 }
 
+// Every edition answers under both names, also one that judges all requests alike. A project that was set up with an edition that
+// has an adapter of its own for agents asks for the second name, and it goes on working when that edition is taken back.
 function vllmArguments(spec, adapter) {
-  const args = isMerged(adapter) ? [`--model ${MODEL_MOUNT}/${adapter.edition}`, `--served-model-name ${spec.l1ModelName}`]
-    : [`--model ${spec.baseModel}`, `--revision ${spec.baseRevision}`];
+  const names = [spec.l1ModelName, `${spec.l1ModelName}${AGENTS_SUFFIX}`];
+  const edition = adapter && `${MODEL_MOUNT}/${adapter.edition}`;
+  const args = isMerged(adapter) ? [`--model ${edition}`, `--served-model-name ${names.join(' ')}`]
+    : bringsBase(adapter) ? [`--model ${edition}/base`]
+      : [`--model ${spec.baseModel}`, `--revision ${spec.baseRevision}`];
   if (spec.quantization) args.push(`--quantization ${spec.quantization}`);
   // Only this format is read, whatever else lies beside it. A quantization the server makes itself has a loader of its own.
   else args.push('--load-format safetensors');
   if (adapter && !isMerged(adapter)) {
     // vLLM takes one of these as the largest rank it makes room for.
     const maxRank = [8, 16, 32, 64, 128, 256, 512].find(rank => rank >= adapter.rank);
-    args.push('--enable-lora', '--max-loras 1', `--max-lora-rank ${maxRank}`,
-      `--lora-modules ${spec.l1ModelName}=${MODEL_MOUNT}/${adapter.edition}`);
+    args.push('--enable-lora', '--max-loras 2', `--max-lora-rank ${maxRank}`,
+      `--lora-modules ${names[0]}=${edition} ${names[1]}=${edition}${adapter.agents ? '/agents' : ''}`);
   }
   args.push(
     `--kv-cache-dtype ${spec.kvCacheDtype}`,
@@ -783,7 +795,10 @@ function vllmRecord({ port, tierSpec, adapter, offline }) {
     image: vllmImage(spec),
     base: spec.baseModel ? `${spec.baseModel}@${spec.baseRevision}` : null,
     tier: tierSpec.id,
-    adapter: adapter ? { edition: adapter.edition, dir: adapter.dir, form: adapter.form, rank: adapter.rank } : null,
+    adapter: adapter ? {
+      edition: adapter.edition, dir: adapter.dir, form: adapter.form, rank: adapter.rank,
+      ...(adapter.agents ? { agents: true } : {}),
+    } : null,
     offline: Boolean(offline),
   };
 }

@@ -78,7 +78,7 @@ test('the server is started with the folder of the edition, under the name the e
   const adapter = { edition: 'a1a1a1a1a1a1', dir: '/models/a1a1a1a1a1a1', form: 'merged-4bit', rank: null };
   const service = more => yaml.load(local.renderCompose({ vllm: { port: 18100, tierSpec: catalog.tiers.vllm_gpu_8g, adapter, ...more } })).services.vllm;
   const { command, image, build, volumes } = service({});
-  assert.match(command, /^--model \/contexa\/models\/a1a1a1a1a1a1 --served-model-name contexa-l1 --load-format safetensors --kv-cache-dtype fp8 /);
+  assert.match(command, /^--model \/contexa\/models\/a1a1a1a1a1a1 --served-model-name contexa-l1 contexa-l1-agents --load-format safetensors --kv-cache-dtype fp8 /);
   assert.doesNotMatch(command, /--revision|--quantization|lora|Qwen/);
   assert.match(command, /--max-num-seqs 4 --enable-prefix-caching --default-chat-template-kwargs '\{"enable_thinking": false\}' .*--enforce-eager$/);
   assert.deepEqual([image, build], [OFFICIAL_IMAGE, undefined]);

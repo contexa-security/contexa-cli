@@ -42,7 +42,7 @@ function modeText(context) {
 // --- before anything changes ----------------------------------------------------------------------
 
 // What is still to be downloaded, in GB. An edition is small where the server takes the base model with it.
-const EDITION_GB = { 'merged-4bit': 2.7, gguf: 2.5, adapter: 0.2 };
+const EDITION_GB = { 'merged-4bit': 2.7, gguf: 2.5, adapter: 0.2, 'adapters-4bit': 3 };
 const DATABASE_AND_MAIL_GB = 0.6;
 
 function downloadGb({ newModel, services, provider, models, missingModels }) {

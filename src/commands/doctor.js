@@ -158,7 +158,8 @@ async function runDoctor(opts) {
       const l2Model = provider === 'dedicated'
         ? configValue(settingsFile, hostFiles, 'contexa.security.tiered.llm.layer2.model')
         : null;
-      const missing = [l1Model, l2Model].filter(model => model && !vllmList.includes(model));
+      const agentModels = ['layer1', 'layer2'].map(layer => configValue(settingsFile, hostFiles, `contexa.security.tiered.llm.${layer}.agent-model`));
+      const missing = [...new Set([l1Model, l2Model, ...agentModels])].filter(model => model && !vllmList.includes(model));
       if (missing.length) {
         add('fail', t('doctor.dedicated'), t('doctor.dedicated.models', missing.join(', ')), t('doctor.runInit'));
       } else {

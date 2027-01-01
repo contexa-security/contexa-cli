@@ -24,7 +24,7 @@ const { detectSpringProject } = require('../core/detector');
 const { catalog, evaluateDedicatedEligibility, modelServerGaps, probeHardware } = require('../core/hardware-probe');
 const huggingFace = require('../core/hugging-face');
 const { executeInit, localProblemError } = require('../core/init-application');
-const { DEDICATED_MODEL } = require('../core/injector/config');
+const { AGENTS_SUFFIX, DEDICATED_MODEL } = require('../core/injector/config');
 const { INSTALL_MODES, loadManifest } = require('../core/manifest');
 const local = require('../core/local-infra');
 const { bundleSource, checkBundle, createBundle, openBundle } = require('../core/model-bundle');
@@ -59,6 +59,14 @@ const { starter, dependencyVersions } = releaseManifest;
 const JAVA_LIBRARIES = [
   `${starter.groupId}:${starter.artifactId}:${starter.version}`, `org.springframework.ai:spring-ai-bom:${dependencyVersions.springAiBom}`,
 ].join(', ');
+
+// Whether the first of two released versions is the older one.
+function olderThan(version, other) {
+  const numbers = value => String(value).split('.').map(part => parseInt(part, 10) || 0);
+  const [left, right] = [numbers(version), numbers(other)];
+  const at = [0, 1, 2].find(index => (left[index] || 0) !== (right[index] || 0));
+  return at !== undefined && (left[at] || 0) < (right[at] || 0);
+}
 
 // --- install ----------------------------------------------------------------------------------
 
@@ -119,6 +127,9 @@ async function runInstall(opts, release = catalog.adapter.release) {
     : opts.adapter ? await store.folderSource(opts.adapter)
       : opts.subscription ? await store.subscriptionSource(opts.subscription, tierSpec.form) : store.releaseSource(release, tierSpec.form);
   if (!source) throw store.modelError('MODEL_NOT_PUBLISHED', 'models.error.notPublished');
+  if (source.minimumContexa && olderThan(starter.version, source.minimumContexa)) {
+    throw store.modelError('MODEL_NEEDS_NEWER_CONTEXA', 'models.error.needsContexa', source.minimumContexa, starter.version);
+  }
 
   const model = await modelToInstall(source, bundle);
   let done;
@@ -135,7 +146,7 @@ async function runInstall(opts, release = catalog.adapter.release) {
   if (!done) return;
   console.log(chalk.green(`  ${t('models.install.done', source.edition)}`));
   // A settings file the user edited is kept by init, with the lines to change listed; the project does not use the model yet.
-  const problem = await projectProblem(done.project.projectDir, await local.loadState(), source.form);
+  const problem = await projectProblem(done.project.projectDir, await local.loadState(), model);
   if (problem) {
     console.log(chalk.yellow(`  ! ${t('models.install.projectOpen', problem)}`));
     process.exitCode = 1;
@@ -171,11 +182,14 @@ async function serverCheck(state, edition, record) {
   const root = String(card.root || '');
   const running = root.startsWith(`${local.MODEL_MOUNT}/`) ? path.posix.basename(root) : edition;
   if (running !== edition) return { ok: false, text: t('models.server.other', url, running, edition || '-') };
+  const agents = `${DEDICATED_MODEL}${AGENTS_SUFFIX}`;
+  if (record && record.agents && !cards.some(item => item.id === agents)) return { ok: false, text: t('models.server.without', url, agents) };
   return { ok: true, text: t('models.server.ok', url, DEDICATED_MODEL) };
 }
 
 // Why a project's requests do not go to the model of this computer, or null when they do.
-async function projectProblem(dir, state, form) {
+async function projectProblem(dir, state, edition) {
+  const form = edition && edition.form;
   const project = await detectSpringProject(dir, { probeDocker: false }).catch(() => null);
   if (!project || !project.isSpring) return t('doctor.project.none');
   const settings = await projectSettings(project);
@@ -183,7 +197,9 @@ async function projectProblem(dir, state, form) {
   if (!settings.settingsFile && !configValue(null, settings.hostFiles, 'contexa.llm.selection.chat.priority')) {
     return t('doctor.settings.none');
   }
-  const problems = await modelSettingProblems(settings, { inOllama: form === store.GGUF, serverUrl: addressOf(state, { form }) });
+  const problems = await modelSettingProblems(settings, {
+    inOllama: form === store.GGUF, serverUrl: addressOf(state, { form }), forAgents: Boolean(edition && edition.agents),
+  });
   return problems.join('; ') || null;
 }
 
@@ -268,7 +284,7 @@ async function runVerify(opts) {
   add(serving.ok ? 'ok' : 'fail', 'models.label.server', serving.text,
     serving.ok ? null : t(record ? 'models.fix.server' : 'models.fix.install'));
 
-  const problem = await projectProblem(dir, state, record && record.form);
+  const problem = await projectProblem(dir, state, record);
   if (problem) add('fail', 'models.label.project', problem, t(record ? 'models.fix.project' : 'models.fix.install'));
   else add('ok', 'models.label.project', t('models.project.ok', DEDICATED_MODEL));
 
@@ -445,7 +461,7 @@ async function publication(opts) {
   const installed = adapter ? null : await intactEdition('models.error.nothingToPublish');
   const { edition, form, files, dir } = adapter ? { ...adapter, dir: adapter.folder } : installed;
   // The repository has the adapter at its top; the merged model alone is not a release.
-  if (form !== store.ADAPTER) throw store.modelError('MODEL_ADAPTER_REQUIRED', 'models.error.publishAdapter');
+  if (![store.ADAPTER, store.ADAPTERS_4BIT].includes(form)) throw store.modelError('MODEL_ADAPTER_REQUIRED', 'models.error.publishAdapter');
   const names = Object.keys(files);
   const upload = [
     { path: 'README.md', file: card },
@@ -514,8 +530,14 @@ async function runPublish(opts) {
   console.log(`  ${t('models.publish.release')}\n`);
   // The adapter's files, and those of the merged model for a card of 8 GB, are what install downloads, so they are what the
   // catalog names.
+  const ofEdition = upload.filter(file => names.includes(file.path));
+  const listed = folder => Object.fromEntries(ofEdition.filter(file => path.posix.dirname(file.path) === folder)
+    .map(file => [path.posix.basename(file.path), file.sha256]));
+  const [agents, base4bit] = [listed('agents'), listed('base')];
   const release = {
-    repository, commit: done.commit, files: Object.fromEntries(upload.filter(file => names.includes(file.path)).map(file => [file.path, file.sha256])),
+    repository, commit: done.commit, files: listed('.'),
+    ...(Object.keys(agents).length ? { agents } : {}),
+    ...(Object.keys(base4bit).length ? { base4bit } : {}),
     ...(merged4bit ? { merged4bit } : {}),
     ...ggufOf(upload),
   };
