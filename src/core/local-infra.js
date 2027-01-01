@@ -25,6 +25,7 @@ const {
 const { processIsRunning } = require('./manifest');
 const { modelFileOf, serveFile } = require('./ollama');
 const { osContexaHome } = require('./project');
+const { replaceFile } = require('./replace-file');
 const { adapter: adapterBase, tiers } = require('./model-catalog.json');
 
 const COMPOSE_PROJECT = 'contexa-local';
@@ -91,20 +92,7 @@ async function saveState(state) {
   const target = statePath();
   const temporary = `${target}.${process.pid}.${crypto.randomBytes(4).toString('hex')}.tmp`;
   await fs.writeFile(temporary, JSON.stringify(state, null, 2) + '\n');
-  // Windows refuses the replace for a moment while another program (a virus scanner, a reader)
-  // has the file open.
-  for (let attempt = 0; ; attempt += 1) {
-    try {
-      await fs.move(temporary, target, { overwrite: true });
-      return;
-    } catch (error) {
-      if (attempt >= 20 || !['EPERM', 'EBUSY', 'EACCES'].includes(error.code)) {
-        await fs.remove(temporary).catch(() => {});
-        throw error;
-      }
-      await sleep(100);
-    }
-  }
+  await replaceFile(temporary, target);
 }
 
 const STATE_LOCK_WAIT_MS = 20 * 60 * 1000;

@@ -133,7 +133,7 @@ test('in a terminal the source of Contexa is told, the sample application is off
   const original = inquirer.prompt;
   inquirer.prompt = async questions => {
     asked.push(...questions);
-    return { create: true };
+    return { where: 'sample' };
   };
   const printed = [];
   const log = console.log;
@@ -145,8 +145,8 @@ test('in a terminal the source of Contexa is told, the sample application is off
     inquirer.prompt = original;
     console.log = log;
   }
-  assert.equal(asked.length, 1, 'one question only: whether to create the sample');
-  assert.match(asked[0].message, /Create a sample Spring Boot application with Contexa in .*contexa-demo\?/);
+  assert.equal(asked.length, 1, 'one question only: a sample or a project of one\'s own');
+  assert.match(asked[0].choices[0].name, /^A new sample application \(recommended\)\n.* is made in .*contexa-demo\.$/);
   assert.match(printed.join('\n'), /source code of Contexa itself/);
   assert.equal(found.installRoot, path.join(source, 'contexa-demo'));
   assert.equal(found.project.createdSample, true);
@@ -252,7 +252,7 @@ test('init then reset: the project is byte-for-byte the original and no trace is
   const main = await fs.readFile(path.join(project, MAIN_CLASS), 'utf8');
   assert.match(main, /\n@EnableAISecurity\n@SpringBootApplication/);
   assert.equal(main.includes('SecurityMode'), false);
-  assert.match(installed.stdout, /SANDBOX \(default\): Contexa is kept apart from your application/);
+  assert.match(installed.stdout, /SANDBOX: Contexa is kept apart from your application/);
   assert.match(installed.stdout, /Why: no --mode was given, so the default SANDBOX is used/);
   assert.match(installed.stdout, /Contexa puts an isolation chain in place that lets every request through/);
   assert.match(installed.stdout, /declare one ContexaSubjectResolver bean, or put a ContexaSubject in the request attribute ctxa\.subject/);
@@ -291,13 +291,13 @@ test('init then reset: the project is byte-for-byte the original and no trace is
   assert.deepEqual(await snapshotDirectory(project), before);
 });
 
-test('the screen after init lists what changed, what to do now in numbered steps, every value of the database, and where to read more', async t => {
+test('the screen after init lists what changed, the way to the first decision in numbered steps, every value of the database, and where to read more', async t => {
   const sandbox = await sandboxFor(t, 'ctxa-flow-done-');
   const project = await createGradleProject(sandbox.root, 'shop');
   const installed = await init(project, sandbox);
   assert.equal(installed.code, 0, installed.output);
   const screen = installed.stdout.slice(installed.stdout.indexOf('Contexa is set up.'));
-  const order = ['What changed in your project', 'What to do now', 'What was set up on this computer', 'More information',
+  const order = ['Contexa is set up.', 'The way to your first decision', 'What was set up on this computer', 'More information',
     'Something not working? Run: contexa doctor'].map(heading => screen.indexOf(heading));
   assert.ok(order.every(position => position >= 0), `every part is there: ${order}`);
   assert.deepEqual([...order].sort((a, b) => a - b), order, 'the parts come in the order a person needs them');
@@ -305,14 +305,19 @@ test('the screen after init lists what changed, what to do now in numbered steps
   assert.match(screen, /- build\.gradle: the Contexa starter and the Spring AI dependencies/);
   assert.match(screen, /- src\/main\/java\/example\/SampleApplication\.java: @EnableAISecurity, your application keeps its own sign-in/);
   assert.match(screen, /- src\/main\/resources\/config\/application\.yml: the Contexa settings/);
-  // what to do now: numbered, in order, with the account and the code (SANDBOX, the default: the console still asks
-  // for the code after the password)
+  // the port is the one the application sets (9080)
+  // the way to the first decision: the method to decide on, the application, a request, the console (SANDBOX, the default:
+  // the console asks for the code after the password)
   const steps = screen.match(/^\s+\d\. .*$/gm).map(line => line.trim());
-  assert.match(steps[0], /^1\. Start your application as usual:/);
-  assert.match(steps[1], /^2\. Sign in the way your application always does\./);
-  assert.match(steps[2], /^3\. Open the admin console: http:\/\/localhost:8080\/contexa\/admin/);
-  assert.match(steps[3], /^4\. Sign in to the console with Contexa's administrator, not an account of your application: user admin, password [A-Za-z0-9]{16} \(kept in /);
-  assert.match(steps[4], /^5\. Contexa then sends a one-time code to the local inbox http:\/\/127\.0\.0\.1:58025/);
+  assert.match(steps[0], /^1\. Add @Protectable above the method Contexa should decide on\./);
+  assert.match(screen, /import io\.contexa\.contexacommon\.annotation\.Protectable;/);
+  assert.match(steps[1], /^2\. Start the application\./);
+  assert.match(steps[2], /^3\. Open the application in a browser: http:\/\/localhost:9080$/);
+  assert.match(steps[3], /^4\. Sign in the way your application always does\./);
+  assert.match(steps[4], /^5\. Use the function that calls the @Protectable method\./);
+  assert.match(steps[5], /^6\. Open the decisions in the admin console: http:\/\/localhost:9080\/contexa\/admin\/zero-trust\/decisions$/);
+  assert.match(steps[6], /^7\. Sign in with Contexa's administrator account: user admin, password [A-Za-z0-9]{16} \(kept in /);
+  assert.match(steps[7], /^8\. Choose "Try another method", then the code by e-mail, and enter the one that arrives in the inbox http:\/\/127\.0\.0\.1:58025/);
   // the database: name, address, user and password
   assert.match(screen, /Database\s+contexa_shop at jdbc:postgresql:\/\/127\.0\.0\.1:55432\/contexa_shop/);
   assert.match(screen, /user contexa, password contexa/);
@@ -358,7 +363,7 @@ test('an empty folder gets the sample application, which is then set up', async 
   await fs.ensureDir(empty);
   const result = await init(empty, sandbox);
   assert.equal(result.code, 0, result.output);
-  assert.match(result.stdout, /Found empty \(Maven, Spring Boot 4\.2\.0\)/);
+  assert.match(result.stdout, /Sample application created: .*empty/);
   const pom = await fs.readFile(path.join(empty, 'pom.xml'), 'utf8');
   assert.match(pom, /<version>4\.2\.0<\/version>/);
   assert.match(pom, /<artifactId>spring-boot-starter-contexa<\/artifactId>/);
@@ -377,9 +382,12 @@ test('an empty folder gets the sample application, which is then set up', async 
   assert.match(result.stdout, /\.[\\/]mvnw spring-boot:run/);
   assert.match(result.stdout, /Sign-in\s+Contexa provides the sign-in page and the admin console\./);
   const steps = result.stdout.match(/^\s+\d\. .*$/gm).map(line => line.trim());
-  assert.match(steps[1], /^2\. Open the admin console: http:\/\/localhost:8080\/contexa\/admin/);
-  assert.match(steps[2], /^3\. Sign in: user admin, password 1111 \(sample account\)\./);
-  assert.match(steps[3], /^4\. Contexa then sends a one-time code to the local inbox http:\/\/127\.0\.0\.1:58025/);
+  assert.match(steps[1], /^2\. Open the application in a browser: http:\/\/localhost:8080$/);
+  assert.match(steps[2], /^3\. Sign in as developer\. The password 1111 is already filled in\./);
+  assert.match(steps[3], /^4\. Open the documents one by one\./);
+  assert.match(steps[4], /^5\. Choose "See the decision in the console" and sign in as admin with the password 1111\./);
+  assert.match(steps[5], /^6\. Read the result and the reason for the documents you opened\./);
+  assert.doesNotMatch(result.stdout, /Add @Protectable/, 'the sample has it');
   assert.equal((await loadManifest(empty)).metadata.securityMode, 'full');
 });
 
@@ -392,14 +400,14 @@ test('the sample application with --mode sandbox is kept apart: bare annotation,
   const main = await fs.readFile(path.join(empty, 'src/main/java/com/example/empty/EmptyApplication.java'), 'utf8');
   assert.match(main, /\n@EnableAISecurity\n@SpringBootApplication/);
   assert.equal(main.includes('SecurityMode'), false);
-  assert.match(result.stdout, /SANDBOX \(default\): Contexa is kept apart from your application/);
+  assert.match(result.stdout, /SANDBOX: Contexa is kept apart from your application/);
   assert.match(result.stdout, /Why: you chose it \(--mode\)\./);
   assert.equal((readConfig(empty).spring || {}).security, undefined);
   const steps = result.stdout.match(/^\s+\d\. .*$/gm).map(line => line.trim());
-  assert.match(steps[1], /^2\. Open the admin console: http:\/\/localhost:8080\/contexa\/admin/);
-  assert.match(steps[2], /^3\. Sign in: user admin, password 1111 \(sample account\)\./);
-  assert.match(steps[3], /^4\. Contexa then sends a one-time code to the local inbox http:\/\/127\.0\.0\.1:58025/);
-  assert.doesNotMatch(result.stdout, /Sign in the way your application always does/);
+  assert.match(steps[2], /^3\. Sign in as developer\./);
+  assert.match(steps[4], /^5\. Choose "See the decision in the console" and sign in as admin with the password 1111\./);
+  assert.match(steps[5], /^6\. Choose "Try another method", then the code by e-mail, and enter the one that arrives in the inbox http:\/\/127\.0\.0\.1:58025/);
+  assert.doesNotMatch(result.stdout, /Sign in the way your application always does|lets every request through/, 'the sample signs its users in');
   assert.equal((await loadManifest(empty)).metadata.securityMode, 'sandbox');
 });
 
@@ -481,7 +489,7 @@ test('an application with its own SecurityFilterChain gets SANDBOX: bare annotat
   assert.deepEqual(readConfig(project).spring.mail,
     { host: '${CONTEXA_MAIL_HOST:127.0.0.1}', port: '${CONTEXA_MAIL_PORT:51025}' },
     'the step-up and console codes of SANDBOX need the mailbox too');
-  assert.match(result.stdout, /SANDBOX \(default\): Contexa is kept apart from your application; its sign-in, authorization and security settings stay as they are/);
+  assert.match(result.stdout, /SANDBOX: Contexa is kept apart from your application; its sign-in, authorization and security settings stay as they are/);
   assert.match(result.stdout, /Why: no --mode was given, so the default SANDBOX is used/);
   assert.match(result.stdout, /contexa init --mode full/);
   assert.match(result.stdout, /Signing in at \/contexa\/admin takes the password and then a code by mail or a passkey/);
@@ -502,9 +510,9 @@ test('an application with its own SecurityFilterChain gets SANDBOX: bare annotat
   assert.match(result.stdout, /- make a password for the admin-console account admin and keep it in /);
   const steps = result.stdout.match(/^\s+\d\. .*$/gm).map(line => line.trim());
   assert.match(steps.join('\n'), /\d\. Sign in with your application's account: user user/);
-  assert.match(steps.join('\n'), /\d\. Open the admin console: http:\/\/localhost:8080\/contexa\/admin {2}\(http:\/\/localhost:8080 is the default address/);
-  assert.match(steps.join('\n'), new RegExp(`\\d\\. Sign in to the console with Contexa's administrator, not an account of your application: user admin, password ${admin[1]} \\(kept in `));
-  assert.match(steps[steps.length - 1], /^\d\. Contexa then sends a one-time code to the local inbox http:\/\/127\.0\.0\.1:58025/);
+  assert.match(steps.join('\n'), /\d\. Open the decisions in the admin console: http:\/\/localhost:9080\/contexa\/admin\/zero-trust\/decisions/);
+  assert.match(steps.join('\n'), new RegExp(`\\d\\. Sign in with Contexa's administrator account: user admin, password ${admin[1]} \\(kept in `));
+  assert.match(steps[steps.length - 1], /^\d\. Choose "Try another method", then the code by e-mail, and enter the one that arrives in the inbox http:\/\/127\.0\.0\.1:58025/);
   assert.equal(result.stdout.includes('{1}'), false, 'every placeholder is filled');
   const again = await init(project, sandbox);
   assert.equal(again.code, 0, again.output);
@@ -859,8 +867,8 @@ test('FULL in an existing application: an admin-console password kept outside th
   const kept = (await fs.readFile(credentials, 'utf8')).match(/^contexa\.iam\.seed\.admin\.password=([A-Za-z0-9]{16})$/m);
   assert.ok(kept, 'a 16-character password is kept in the credentials file');
   const password = kept[1];
-  assert.match(first.stdout, new RegExp(`Sign in with the admin account: user admin, password ${password} \\(kept in `));
-  assert.match(first.stdout, /Open the admin console: http:\/\/localhost:8080\/contexa\/admin/);
+  assert.match(first.stdout, new RegExp(`Sign in with Contexa's administrator account: user admin, password ${password} \\(kept in `));
+  assert.match(first.stdout, /Open the decisions in the admin console: http:\/\/localhost:9080\/contexa\/admin\/zero-trust\/decisions/);
   assert.equal(readConfig(project).spring.config.import, 'optional:file:${user.home}/.contexa/credentials.properties');
   const projectFiles = await snapshotDirectory(project);
   for (const entry of projectFiles.filter(item => item.type === 'file')) {
@@ -873,7 +881,7 @@ test('FULL in an existing application: an admin-console password kept outside th
   assert.equal(again.code, 0, again.output);
   assert.match(again.stdout, /FULL: Contexa is your application's main security/);
   assert.match(again.stdout, /Why: the @EnableAISecurity of your application class already sets it/);
-  assert.doesNotMatch(again.stdout, /SANDBOX \(default\)/);
+  assert.doesNotMatch(again.stdout, /SANDBOX:/);
   assert.match(again.stdout, /- use the admin-console password kept in /);
   assert.match(again.stdout, new RegExp(`password ${password} `));
   assert.equal((await fs.readFile(credentials, 'utf8')).match(/contexa\.iam\.seed\.admin\.password=/g).length, 1);
@@ -894,7 +902,7 @@ test('FULL in an existing application: an admin-console password kept outside th
   const sandboxed = await init(secured, sandbox);
   assert.equal(sandboxed.code, 0, sandboxed.output);
   assert.match(sandboxed.stdout, /- use the admin-console password kept in /);
-  assert.match(sandboxed.stdout, /Sign in to the console with Contexa's administrator, not an account of your application: user admin/);
+  assert.match(sandboxed.stdout, /Sign in with Contexa's administrator account: user admin/);
 });
 
 test('Spring Boot default user is left alone when the application has users, OAuth2 or spring.security.user.* of its own', async t => {

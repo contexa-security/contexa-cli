@@ -6,6 +6,7 @@ const fsPromises = require('node:fs/promises');
 const path = require('path');
 const releaseManifest = require('../../release-manifest.json');
 const { canonicalBoundaryPath, pathsEqual } = require('./project');
+const { replaceFile } = require('./replace-file');
 
 const LEGACY_MANIFEST_VERSION = 3;
 const MANIFEST_VERSION = 4;
@@ -642,7 +643,7 @@ async function saveManifest(projectDir, manifest, mode = INSTALL_MODES.NORMAL) {
   const temporaryPath = p + `.tmp-${process.pid}-${crypto.randomUUID()}`;
   try {
     await fs.writeFile(temporaryPath, content, 'utf8');
-    await fs.rename(temporaryPath, p);
+    await replaceFile(temporaryPath, p);
   } catch (error) {
     if (await fs.pathExists(temporaryPath)) await fs.remove(temporaryPath);
     throw error;

@@ -61,7 +61,7 @@ test('resolveSecurityMode: the sample application made in an empty folder gets F
   const sandboxed = resolveSecurityMode({ createdSample: true }, chooseSecurityMode({ mode: 'sandbox' }));
   assert.equal(sandboxed.securityMode, 'sandbox');
   assert.equal(sandboxed.reason, 'option');
-  assert.deepEqual(sandboxed.warnings, ['ownership.note.noChain']);
+  assert.deepEqual(sandboxed.warnings, [], 'it gets a sign-in of its own then');
 
   assert.equal(resolveSecurityMode({ createdSample: true }, chooseSecurityMode({ ownership: 'host' })).securityMode, 'sandbox');
   const lines = securityModeLines(sample).join('\n');

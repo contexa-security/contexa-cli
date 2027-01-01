@@ -631,7 +631,20 @@ function annotatedSecurityMode(code, previous) {
   return previous === 'full' || full ? 'full' : 'sandbox';
 }
 
-async function listSourceFiles(rootDir, extension) {
+// Whether a class anywhere below the folder carries @Protectable, so that Contexa has a call to decide on.
+const NOT_SOURCES = /^(?:\..*|build|target|out|node_modules)$/;
+
+async function usesProtectable(rootDir) {
+  for (const extension of ['.java', '.kt']) {
+    for (const file of await listSourceFiles(rootDir, extension, NOT_SOURCES)) {
+      const source = await fs.readFile(file, 'utf8').catch(() => '');
+      if (/@(?:io\.contexa\.[\w.]*)?Protectable\b/.test(stripCommentsAndStrings(source))) return true;
+    }
+  }
+  return false;
+}
+
+async function listSourceFiles(rootDir, extension, skipped = null) {
   const files = [];
   const queue = [rootDir];
   while (queue.length > 0) {
@@ -641,8 +654,10 @@ async function listSourceFiles(rootDir, extension) {
     entries.sort((a, b) => a.name.localeCompare(b.name));
     for (const entry of entries) {
       const full = path.join(current, entry.name);
-      if (entry.isDirectory()) queue.push(full);
-      else if (entry.isFile() && entry.name.endsWith(extension)) files.push(full);
+      if (entry.isDirectory()) {
+        // Below src a folder of any name is a package.
+        if (!skipped || full.includes(`${path.sep}src${path.sep}`) || !skipped.test(entry.name)) queue.push(full);
+      } else if (entry.isFile() && entry.name.endsWith(extension)) files.push(full);
     }
   }
   return files;
@@ -700,4 +715,5 @@ module.exports = {
   collectHostConfigKeys,
   catalogBootVersion,
   bootJarDisabled,
+  usesProtectable,
 };

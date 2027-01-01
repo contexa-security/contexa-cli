@@ -15,7 +15,7 @@ const inquirer = require('inquirer');
 
 const { chooseProvider } = require('../src/core/init-application');
 const { evaluateDedicatedEligibility } = require('../src/core/hardware-probe');
-const { t } = require('../src/core/i18n');
+const { ChoicePrompt, TYPE } = require('../src/core/ask');
 const {
   COMPUTER_WITH_CARD: GPU_8G, COMPUTER_WITHOUT_CARD: NO_CARD,
   createSandbox, cliEnv, runCliSync, createGradleProject, placeModelEdition, snapshotDirectory,
@@ -27,86 +27,96 @@ const CONFIG_FILE = path.join('src', 'main', 'resources', 'config', 'application
 
 const INSTALLED = { edition: 'a1a1a1a1a1a1', dir: 'models/contexa-l1/a1a1a1a1a1a1', rank: 32 };
 
-async function answerProviderQuestion(hardware, keys, previous = null, model = INSTALLED) {
+// `keys` is what is typed at each question, Enter included.
+async function answerModelQuestion(hardware, keys, previous = null, model = INSTALLED) {
   const input = new PassThrough();
   const output = new PassThrough();
+  output.end = () => output; // a terminal stays open after a question
   let screen = '';
-  output.on('data', chunk => { screen += chunk.toString('utf8'); });
-  const original = inquirer.prompt;
+  let asked = 0;
+  output.on('data', chunk => {
+    screen += chunk.toString('utf8');
+    const questions = (screen.match(/\? (?:Where should the AI model run|Whose model should Contexa use)\?/g) || []);
+    if (new Set(questions).size > asked && /\(recommended\): *$/.test(screen.replace(ANSI, ''))) {
+      asked += 1;
+      setTimeout(() => input.write([].concat(keys)[asked - 1]), 20);
+    }
+  });
+  const printed = [];
+  const original = { prompt: inquirer.prompt, log: console.log };
   inquirer.prompt = inquirer.createPromptModule({ input, output });
+  inquirer.prompt.registerPrompt(TYPE, ChoicePrompt);
+  console.log = (...parts) => printed.push(parts.join(' '));
   try {
-    const pending = chooseProvider({}, previous, true, { hardware, eligibility: evaluateDedicatedEligibility(hardware), model });
-    setTimeout(() => input.write(keys), 50);
-    const provider = await pending;
+    const provider = await chooseProvider({}, previous, true, { hardware, eligibility: evaluateDedicatedEligibility(hardware), model });
     // inquirer wraps long lines at the output width, so the screen is compared with each line break folded into a space.
-    return { provider, screen: screen.replace(ANSI, '').replace(/[ \t]*\n[ \t]*/g, ' ') };
+    return { provider, printed: printed.join('\n').replace(ANSI, ''), screen: screen.replace(ANSI, '').replace(/[ \t]*\n[ \t]*/g, ' ') };
   } finally {
-    inquirer.prompt = original;
+    inquirer.prompt = original.prompt;
+    console.log = original.log;
   }
 }
 
-test('without a graphics card only commercial models can be chosen, and the reason is shown for each model that runs here', async () => {
-  const enter = await answerProviderQuestion(NO_CARD, '\n');
-  assert.equal(enter.provider, 'openai', 'Enter takes the highlighted default');
-  assert.ok(enter.screen.includes(`1) ${t('init.prompt.provider.openai')}`), enter.screen);
-  assert.ok(enter.screen.includes(`2) ${t('init.prompt.provider.anthropic')}`), enter.screen);
-  assert.doesNotMatch(enter.screen, /\d\) (Contexa|Ollama)/, 'models this computer cannot run are not numbered');
-  assert.match(enter.screen, /Contexa Dedicated sLLM .* - requires NVIDIA GPU 8GB\+/);
-  assert.match(enter.screen, /Contexa Hybrid .* - requires NVIDIA GPU 8GB\+/);
-  assert.match(enter.screen, /Ollama - needs an NVIDIA graphics card .* on a processor one decision takes tens of seconds/);
-  assert.match(enter.screen, /no graphics card for a model that decides \(no NVIDIA GPU\)\. Choose a commercial model, or run contexa init --llm-url/);
-
-  assert.equal((await answerProviderQuestion(NO_CARD, '2\n')).provider, 'anthropic');
-  assert.equal((await answerProviderQuestion(NO_CARD, '\n', 'dedicated')).provider, 'openai');
+test('without a graphics card the model of a company is what is left: said why, then asked whose', async () => {
+  const enter = await answerModelQuestion(NO_CARD, '\n');
+  assert.equal(enter.provider, 'openai', 'Enter takes the recommended answer');
+  assert.match(enter.printed, /This computer cannot run the Contexa model \(no GPU, .*\)\. It needs: NVIDIA GPU 8GB\+/);
+  assert.doesNotMatch(enter.screen, /Where should the AI model run/, 'one answer is no question');
+  assert.match(enter.screen, /Whose model should Contexa use\? 1\) OpenAI \(recommended\) .* 2\) Anthropic Claude/);
+  assert.equal((await answerModelQuestion(NO_CARD, '2\n')).provider, 'anthropic');
+  assert.equal((await answerModelQuestion(NO_CARD, '\n', 'dedicated')).provider, 'openai');
   const small = { ...GPU_8G, nvidiaGpuName: 'NVIDIA GeForce GTX 1650', nvidiaVramGb: 4 };
-  assert.match((await answerProviderQuestion(small, '\n')).screen, /decides \(NVIDIA GeForce GTX 1650 4GB\)/);
+  assert.match((await answerModelQuestion(small, '\n')).printed, /cannot run the Contexa model/);
 });
 
-test('a project that was set up with Ollama keeps it on a computer without a graphics card, and is told how slow it is', async () => {
-  const enter = await answerProviderQuestion(NO_CARD, '\n', 'ollama');
+test('a project that was set up with Ollama keeps it on Enter', async () => {
+  const enter = await answerModelQuestion(NO_CARD, '\n', 'ollama');
   assert.equal(enter.provider, 'ollama', 'Enter changes nothing');
-  assert.match(enter.screen, /1\) Ollama - as this project is set up now; without a graphics card one decision takes tens of seconds/);
-  assert.equal((await answerProviderQuestion(NO_CARD, '2\n', 'ollama')).provider, 'openai');
+  assert.match(enter.screen, /1\) As it is now \(recommended\) A general model in Ollama 2\) A hosted service/);
+  assert.equal((await answerModelQuestion(NO_CARD, ['2\n', '\n'], 'ollama')).provider, 'openai');
 });
 
-test('a graphics card without room for the model server still runs a general model', async () => {
-  const enter = await answerProviderQuestion({ ...GPU_8G, diskFreeGb: 20 }, '\n', 'dedicated');
-  assert.equal(enter.provider, 'ollama');
-  assert.ok(enter.screen.includes(`1) ${t('init.prompt.provider.ollama')}`), enter.screen);
-  assert.doesNotMatch(enter.screen, /no graphics card/);
+test('a graphics card without room for the model server can run a general model, which is not what is recommended', async () => {
+  const crowded = { ...GPU_8G, diskFreeGb: 20 };
+  const enter = await answerModelQuestion(crowded, ['\n', '2\n'], 'dedicated');
+  assert.equal(enter.provider, 'anthropic');
+  assert.match(enter.screen, /1\) A hosted service \(recommended\) .* 2\) Ollama on this computer .* 15 seconds/);
+  assert.equal((await answerModelQuestion(crowded, '2\n')).provider, 'ollama');
 });
 
-test('on a computer that meets the dedicated requirements, all five models are numbered and the dedicated one is the default', async () => {
-  const enter = await answerProviderQuestion(GPU_8G, '\n');
+test('on a computer that meets the requirements the Contexa model is recommended, and the companies are a question of their own', async () => {
+  const enter = await answerModelQuestion(GPU_8G, '\n');
   assert.equal(enter.provider, 'dedicated');
-  assert.match(enter.screen, /1\) Contexa Dedicated sLLM/);
-  assert.match(enter.screen, /2\) Contexa Hybrid/);
-  assert.ok(enter.screen.includes(`5) ${t('init.prompt.provider.anthropic')}`), enter.screen);
-  assert.equal((await answerProviderQuestion(GPU_8G, '\n', 'openai')).provider, 'openai', 'the previous choice stays the default');
+  assert.equal(enter.printed, '');
+  assert.match(enter.screen, /1\) This computer \(recommended\) .* 2\) A hosted service/);
+  assert.doesNotMatch(enter.screen, /3\)|Whose model|downloaded once/);
+  assert.equal((await answerModelQuestion(GPU_8G, ['2\n', '\n'])).provider, 'openai');
+  assert.equal((await answerModelQuestion(GPU_8G, '\n', 'openai')).provider, 'openai', 'the previous choice stays the default');
+  assert.equal((await answerModelQuestion(GPU_8G, '2\n', 'openai')).provider, 'dedicated');
+  const wrong = await answerModelQuestion(GPU_8G, '9\n1\n');
+  assert.equal(wrong.provider, 'dedicated');
+  assert.match(wrong.screen, /Type a number from 1 to 2\./);
 });
 
-test('a computer that can run the dedicated model but has none yet is offered it first, and told that choosing it installs it', async () => {
-  const enter = await answerProviderQuestion(GPU_8G, '\n', null, null);
+test('a computer that can run the Contexa model but has none yet is told that it is downloaded', async () => {
+  const enter = await answerModelQuestion(GPU_8G, '\n', null, null);
   assert.equal(enter.provider, 'dedicated');
-  assert.match(enter.screen, /1\) Contexa Dedicated sLLM .* - choosing it downloads and installs it now/);
-  assert.match(enter.screen, /2\) Contexa Hybrid .* - choosing it downloads and installs it now/);
-  assert.equal((await answerProviderQuestion(GPU_8G, '3\n', null, null)).provider, 'ollama');
-  assert.equal((await answerProviderQuestion(GPU_8G, '\n', 'ollama', null)).provider, 'ollama', 'a project keeps what it was set up with');
-  assert.doesNotMatch((await answerProviderQuestion(GPU_8G, '\n')).screen, /choosing it downloads/, 'an installed model is not downloaded again');
+  assert.match(enter.screen, /1\) This computer \(recommended\) .* The model is downloaded once\./);
+  assert.equal((await answerModelQuestion(GPU_8G, '\n', 'ollama', null)).provider, 'ollama', 'a project keeps what it was set up with');
 });
 
-test('a Mac runs the dedicated model from a file: without it choosing the model installs it, and a script is told the command', async t => {
+test('a Mac runs the Contexa model from a file: without it choosing the model installs it, and a script is told the command', async t => {
   for (const model of [null, INSTALLED]) {
-    const enter = await answerProviderQuestion(MAC, '\n', null, model);
+    const enter = await answerModelQuestion(MAC, '\n', null, model);
     assert.equal(enter.provider, 'dedicated');
-    assert.match(enter.screen, /1\) Contexa Dedicated sLLM .* - choosing it downloads and installs it now/);
+    assert.match(enter.screen, /The model is downloaded once\./);
   }
   const file = { ...INSTALLED, form: 'gguf', rank: null };
-  const ready = await answerProviderQuestion(MAC, '\n', null, file);
+  const ready = await answerModelQuestion(MAC, '\n', null, file);
   assert.equal(ready.provider, 'dedicated');
-  assert.doesNotMatch(ready.screen, /choosing it downloads/);
-  assert.match((await answerProviderQuestion(GPU_8G, '\n', null, file)).screen, /choosing it downloads/, 'a graphics card runs another form');
-  assert.equal((await answerProviderQuestion(NO_CARD, '\n', null, file)).provider, 'openai', 'a processor runs none');
+  assert.doesNotMatch(ready.screen, /downloaded once/);
+  assert.match((await answerModelQuestion(GPU_8G, '\n', null, file)).screen, /downloaded once/, 'a graphics card runs another form');
+  assert.equal((await answerModelQuestion(NO_CARD, '\n', null, file)).provider, 'openai', 'a processor runs none');
   const sandbox = await createSandbox('ctxa-mac-');
   t.after(() => fs.remove(sandbox.root));
   const project = await createGradleProject(sandbox.root, 'mac-app');

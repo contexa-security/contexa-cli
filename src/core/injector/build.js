@@ -519,14 +519,18 @@ async function injectSampleProtectable(filePath) {
     source = insertImport(source, importedType, path.extname(filePath), newline);
   }
   code = maskSourceNonCode(source);
-  const mappingMatch = code.match(/^([ \t]*)@GetMapping\b/m);
-  if (!mappingMatch) {
+  const method = code.match(/^([ \t]*)public Document open\(/m);
+  if (!method) {
     return { changed: false, filePath };
   }
-  const indent = mappingMatch[1] || '';
-  source = source.slice(0, mappingMatch.index)
-    + `${indent}@Protectable${newline}`
-    + source.slice(mappingMatch.index);
+  const indent = method[1] || '';
+  source = source.slice(0, method.index)
+    + `${indent}/**${newline}`
+    + `${indent} * Contexa decides on each call: who asks, for which document, and whether their work calls for it. With sync it decides${newline}`
+    + `${indent} * before the method runs. Without it the method runs at once, and a decision answers the user's next calls too.${newline}`
+    + `${indent} */${newline}`
+    + `${indent}@Protectable(sync = true)${newline}`
+    + source.slice(method.index);
   await fs.writeFile(filePath, source);
   return { changed: true, filePath };
 }
