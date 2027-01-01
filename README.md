@@ -1,6 +1,6 @@
 # Contexa CLI
 
-Adds [Contexa](https://docs.ctxa.ai/) 0.5.0 to a Spring Boot 4 application and gets it running.
+Adds [Contexa](https://docs.ctxa.ai/) 0.6.0 to a Spring Boot 4 application and gets it running.
 
 Start in an empty folder:
 
@@ -75,7 +75,7 @@ binaries exist for Linux x64, macOS Apple Silicon and Windows x64.
 | What | Why |
 |---|---|
 | Java 17 or newer | Spring Boot 4 and Contexa |
-| A Spring Boot **4.x** application | Contexa 0.5.0 does not start on Spring Boot 3 and older, and does not support Spring Boot 5 yet. `contexa init` stops before changing anything if it finds another major version |
+| A Spring Boot **4.x** application | Contexa 0.6.0 does not start on Spring Boot 3 and older, and does not support Spring Boot 5 yet. `contexa init` stops before changing anything if it finds another major version |
 | Docker (Docker Desktop on Windows/macOS) | Runs the local PostgreSQL with pgvector. Not needed with `--db-url` |
 | An OpenAI / Anthropic API key, or a graphics card | The AI model that decides. It runs on this computer only with an NVIDIA graphics card of 8 GB or more, or on a Mac with Apple Silicon and 16 GB; on a processor one decision takes tens of seconds |
 
@@ -89,7 +89,7 @@ answer creates it in a folder next to that project.
 
 In your project:
 
-- Adds `ai.ctxa:spring-boot-starter-contexa:0.5.0`, `spring-boot-starter-security`, the Spring AI 2.1.0 BOM, the
+- Adds `ai.ctxa:spring-boot-starter-contexa:0.6.0`, `spring-boot-starter-security`, the Spring AI 2.1.0 BOM, the
   model starter and the PgVector starter to the build file (Maven, Gradle Groovy or Kotlin DSL, also
   inside multi-module builds). The Contexa starter alone changes nothing in an application:
   `@EnableAISecurity` is the decision to apply security, and Spring Security is what applies it.
@@ -235,7 +235,7 @@ turn ENFORCE on. `contexa model status` shows which of the two the project's fil
 
 | Command | What it does |
 |---|---|
-| `contexa model install --adapter <folder>` | Installs a model you have on this computer: an adapter (`adapter_config.json`, `adapter_model.safetensors`), for a graphics card of 8 GB a merged model in 4 bits, or for a Mac a folder with a GGUF file. The speed on a Mac has not been measured |
+| `contexa model install --adapter <folder>` | Installs a model you have on this computer: an adapter (`adapter_config.json`, `adapter_model.safetensors`), for a graphics card of 8 GB a merged model in 4 bits, or for a Mac a folder with a GGUF file. An adapter can have a second one beside it in `agents/`, which decides on the requests of AI agents; a graphics card of 8 GB then needs the base model made 4 bits in `base/` as well. The speed on a Mac has not been measured |
 | `contexa model install --subscription <file>` | Installs the edition of a subscription. The file you were given with it names the repository, the commit and the sha256 of every file; the token of the subscription comes from `HF_TOKEN`, goes to Hugging Face only and is not stored |
 | `contexa model status` | Shows the edition in use, the previous one, the server and the Zero Trust mode; changes nothing |
 | `contexa model rollback` | Puts the previous edition back in use |
