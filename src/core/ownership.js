@@ -9,12 +9,12 @@
 //   full               Contexa is the application's main security: it provides the sign-in (form, passkey, one-time
 //                      code), the authorization and the security settings.
 //
-// Both modes run every feature of Contexa. Without --mode the CLI installs SANDBOX in an existing application; FULL only
-// when it is asked for. The sample application the CLI makes in an empty folder is Contexa's own trial application with
-// no sign-in of its own, so without --mode it gets FULL: only Contexa's sign-in gives it users to decide on. The CLI
-// writes no authentication ownership (contexa.bridge.ownership): left out, it follows the mode (SANDBOX ->
-// HOST_OWNED, FULL -> CONTEXA_OWNED), and it only settles which of two components of the same kind the application
-// gets. --ownership host|contexa is the former name of --mode sandbox|full and is still accepted.
+// Both modes run every feature of Contexa. In a terminal contexa init asks for the mode. In a script without --mode it
+// installs SANDBOX in an existing application; FULL only when it is asked for. The sample application the CLI makes in
+// an empty folder is Contexa's own trial application with no sign-in of its own, so without --mode it gets FULL: only
+// Contexa's sign-in gives it users to decide on. The CLI writes no authentication ownership
+// (contexa.bridge.ownership): left out, it follows the mode (SANDBOX -> HOST_OWNED, FULL -> CONTEXA_OWNED), and it only
+// settles which of two components of the same kind the application gets. --ownership host|contexa is the former name of --mode sandbox|full and is still accepted.
 // An @EnableAISecurity already in the application is never changed, so its mode is the one in effect.
 
 const { t } = require('./i18n');
@@ -56,6 +56,9 @@ function chooseSecurityMode(options = {}) {
   };
 }
 
+// The mode somebody chose at the question of contexa init.
+const askedMode = securityMode => ({ securityMode, chosen: securityMode, reason: 'asked', alias: null });
+
 // The mode in effect for this application, and what its user should know about it.
 function resolveSecurityMode(project, choice = chooseSecurityMode()) {
   const hasChain = Boolean(project && project.hasHostSecurityFilterChain);
@@ -65,7 +68,8 @@ function resolveSecurityMode(project, choice = chooseSecurityMode()) {
   const warnings = [];
   if (annotated && choice.chosen && choice.chosen !== annotated) warnings.push('ownership.warn.annotationKept');
   if (securityMode === 'full' && hasChain) warnings.push('ownership.warn.contexaOverChain');
-  if (securityMode === 'sandbox' && !hasChain) {
+  // The sample application gets a sign-in of its own under SANDBOX.
+  if (securityMode === 'sandbox' && !hasChain && !(project && project.createdSample)) {
     warnings.push(project && project.hostDefinesUsers ? 'ownership.warn.hostWithoutChain' : 'ownership.note.noChain');
   }
   return {
@@ -84,15 +88,17 @@ function warningArgs(resolved, key) {
     : [];
 }
 
-// The lines shown in the plan: the mode, why, who does what, and how to choose the other one.
-function securityModeLines(resolved) {
+// The lines shown in the plan: the mode, why, who does what, and how to choose the other one. The sample application brings a
+// sign-in of its own making with FULL, which takes the password alone.
+function securityModeLines(resolved, sample = false) {
   const sandbox = resolved.securityMode === 'sandbox';
+  const contexaConsole = sample ? 'ownership.console.sample' : 'ownership.console.contexa';
   const lines = [
     t(sandbox ? 'ownership.chosen.host' : 'ownership.chosen.contexa'),
     t(`ownership.reason.${resolved.reason}`),
     t('ownership.row.signIn', t(sandbox ? 'ownership.owner.app' : 'ownership.owner.contexa')),
     t('ownership.row.decisions'),
-    t('ownership.row.console', t(sandbox ? 'ownership.console.host' : 'ownership.console.contexa')),
+    t('ownership.row.console', t(sandbox ? 'ownership.console.host' : contexaConsole)),
   ];
   if (resolved.reason !== 'annotation') lines.push(t(sandbox ? 'ownership.switch.toContexa' : 'ownership.switch.toHost'));
   return lines;
@@ -102,6 +108,7 @@ module.exports = {
   MODES,
   OWNERSHIP_ALIASES,
   chooseSecurityMode,
+  askedMode,
   resolveSecurityMode,
   securityModeLines,
   warningArgs,

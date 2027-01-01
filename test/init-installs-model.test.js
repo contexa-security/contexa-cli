@@ -67,9 +67,9 @@ test('an empty folder is set up with the Contexa model by one contexa init', asy
   const machine = await newComputer(t);
   const dir = path.join(machine.sandbox.root, 'empty-folder');
   await fs.ensureDir(dir);
-  const done = await machine.run(dir, { create: true, provider: 'dedicated', proceed: true, run: false });
+  const done = await machine.run(dir, { where: 'sample', mode: 'full', model: 'dedicated', proceed: true, run: false });
 
-  assert.deepEqual(machine.questions, ['create', 'provider', 'proceed', 'run'], 'the application is offered to be started at the end');
+  assert.deepEqual(machine.questions, ['where', 'mode', 'model', 'proceed', 'run'], 'the application is offered to be started at the end');
   assert.equal(machine.asked.length, Object.keys(machine.files).length, 'the edition in the form of this computer, and nothing else');
   assert.deepEqual(await active(machine.sandbox), { current: COMMIT, previous: null });
   assert.equal((await fs.readJson(localStatePath(machine.sandbox))).vllm.adapter.edition, COMMIT);
@@ -81,7 +81,7 @@ test('an empty folder is set up with the Contexa model by one contexa init', asy
 test('nothing is downloaded before the plan is agreed to', async t => {
   const machine = await newComputer(t);
   const before = await snapshotDirectory(machine.project);
-  await machine.run(machine.project, { provider: 'dedicated', proceed: false });
+  await machine.run(machine.project, { mode: 'sandbox', model: 'dedicated', proceed: false });
   assert.deepEqual(machine.asked, []);
   assert.deepEqual(await snapshotDirectory(modelsHome(machine.sandbox)), []);
   assert.deepEqual(await snapshotDirectory(machine.project), before);
@@ -90,7 +90,7 @@ test('nothing is downloaded before the plan is agreed to', async t => {
 test('a later step that fails takes the model, its server and the changes to the project out again', async t => {
   const machine = await newComputer(t, { CONTEXA_TEST_DEPENDENCY_CHECK: 'starter-missing' });
   const before = await snapshotDirectory(machine.project);
-  await assert.rejects(machine.run(machine.project, { provider: 'dedicated', proceed: true }), { code: 'STARTER_UNAVAILABLE' });
+  await assert.rejects(machine.run(machine.project, { mode: 'sandbox', model: 'dedicated', proceed: true }), { code: 'STARTER_UNAVAILABLE' });
   assert.ok(machine.asked.length > 0);
   assert.deepEqual((await snapshotDirectory(modelsHome(machine.sandbox))).filter(item => item.path !== 'active.json'), []);
   assert.equal((await fs.readJson(localStatePath(machine.sandbox))).vllm, null);

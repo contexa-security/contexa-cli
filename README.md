@@ -2,14 +2,49 @@
 
 Adds [Contexa](https://docs.ctxa.ai/) 0.5.0 to a Spring Boot 4 application and gets it running.
 
+Start in an empty folder:
+
 ```bash
-cd your-spring-boot-project
+mkdir contexa-demo
+cd contexa-demo
 contexa init
 ```
 
-That is the whole installation. `contexa init` asks one question (which AI model to use), shows
-what it will change, prepares a local database and AI model, changes the project, checks that the
-dependencies download, and offers to start the application to confirm it works.
+`contexa init` asks one thing at a time, with the recommended answer first, so Enter takes it:
+
+1. **Where should Contexa be set up?** A new sample application (recommended) is the quickest way to run Contexa
+   and see its decisions. A project of your own is recommended once you know what Contexa does.
+2. **Who handles sign-in and authorization?** FULL: Contexa handles all of it. SANDBOX: the application keeps its
+   own, and Contexa makes the AI decisions. See [Security mode](#security-mode).
+3. **Where should the AI model run?** On this computer, or at a hosted service (OpenAI or Anthropic, with an API
+   key). The one this computer can run is recommended.
+4. **Start the installation?** After a summary of what will be done. "Show the details" lists every file and service.
+5. **Start the application now?**
+
+## Your first decision
+
+The sample application is a small document site. When it is running:
+
+1. Open http://localhost:8080 and sign in as `developer` (password `1111`).
+2. Open the documents one by one. Contexa decides on each request.
+3. Choose "See the decision in the console" and sign in as `admin` (password `1111`).
+4. Read the result and the reason for the documents you opened.
+
+In a project of your own, run `contexa init` in its folder. Two annotations make the decisions start:
+
+- `@EnableAISecurity` on the application class: `contexa init` adds it.
+- `@Protectable` on a method: you add it, above each method Contexa should decide on.
+
+```java
+import io.contexa.contexacommon.annotation.Protectable;
+
+@Protectable
+public Order findOrder(Long id) { ... }
+```
+
+Then start the application, sign in, and use the page that calls the method: a decision is made when a request
+arrives, not before. Read it in the admin console at `/contexa/admin/zero-trust/decisions`. `contexa init` shows
+these steps with the address, the account and the mail inbox of your project.
 
 ---
 
@@ -45,7 +80,8 @@ binaries exist for Linux x64, macOS Apple Silicon and Windows x64.
 | An OpenAI / Anthropic API key, or a graphics card | The AI model that decides. It runs on this computer only with an NVIDIA graphics card of 8 GB or more, or on a Mac with Apple Silicon and 16 GB; on a processor one decision takes tens of seconds |
 
 No project yet? Run `contexa init` in an empty folder: it creates a small Spring Boot 4.2
-application with Contexa and sample sign-in accounts.
+application with a sign-in page, document pages and sample accounts. In a folder that has a project, the same
+answer creates it in a folder next to that project.
 
 ---
 
@@ -59,15 +95,15 @@ In your project:
   `@EnableAISecurity` is the decision to apply security, and Spring Security is what applies it.
 - Adds `@EnableAISecurity` to the `@SpringBootApplication` class, after showing the security mode
   and what it means (see [Security mode](#security-mode)):
-  - without an option → `@EnableAISecurity` (SANDBOX, the default: Contexa is kept apart from your
+  - SANDBOX → `@EnableAISecurity` (Contexa is kept apart from your
     application, whose sign-in, authorization and security settings stay as they are; if your
     `SecurityFilterChain` signs in with Spring Boot's default user, which the starter would turn
     off, that user `user` is kept with a password made once and kept in
     `~/.contexa/credentials.properties`);
-  - `--mode full` → `@EnableAISecurity(mode = SecurityMode.FULL)` (Contexa is your application's
+  - FULL → `@EnableAISecurity(mode = SecurityMode.FULL)` (Contexa is your application's
     main security: sign-in, authorization and security settings);
-  - the sample application created in an empty folder → FULL without an option, since it has no
-    sign-in of its own (`--mode sandbox` keeps it apart instead);
+  - without `--mode`, `contexa init` asks. It recommends SANDBOX to an application that has a sign-in and FULL to
+    one that has none. A script (`--yes`) gets SANDBOX, and FULL for the sample application;
   - an `@EnableAISecurity` already in your application is left as it is, with its mode.
 - Writes Contexa's settings to `src/main/resources/config/application.yml`. Spring Boot reads that
   file by itself, so your own `application.yml` / `application.properties` stay unchanged. Keys you
@@ -87,8 +123,7 @@ On this computer (shared by all your projects):
 - A password for the admin-console account `admin`, kept in `~/.contexa/credentials.properties`
   (outside the project) and shown at the end. Contexa creates the account when the application
   first starts. With SANDBOX, this is Contexa's own administrator for the console, apart from your
-  application's accounts. The example application created in an empty folder uses the sample
-  accounts (`admin` / `1111`).
+  application's accounts. The sample application uses the sample accounts (`admin` / `1111`).
 
 Contexa starts in **SHADOW** mode: it analyses and records requests but blocks nothing yet. Change
 `contexa.security.zerotrust.mode` to `ENFORCE` (or switch it in the admin console) once you have
@@ -98,15 +133,16 @@ Running `contexa init` again is safe; it checks what is in place and adds only w
 
 ### Security mode
 
-Before it changes anything, `contexa init` shows the security mode and what it means. Both modes run
+`contexa init` asks for the security mode and says what each one means. Both modes run
 every feature of Contexa; they differ in what Contexa's security settings do to your application:
 
-| | SANDBOX (default) | FULL |
+| | SANDBOX | FULL |
 |---|---|---|
-| Chosen when | no option is given | `--mode full`, or no option for the sample application created in an empty folder |
+| Recommended to | an application that has a sign-in | an application without one, such as the sample application |
+| Chosen by a script (`--yes`) | when no option is given | with `--mode full`, or for the sample application |
 | Sign-in, sessions, cookies, security settings | your application, as now (Contexa does not change them; it reads who signed in and decides) | Contexa (sign-in page, passkey, one-time code) |
 | Risk decisions and their enforcement on every path (block screen, additional verification, agent gate) | Contexa | Contexa, the same |
-| Contexa console `/contexa/admin` | Contexa's own administrator account, apart from your users: the password, then a code by mail or a passkey | Contexa's administrator account, on Contexa's sign-in page: the password, then a code by mail or a passkey |
+| Contexa console `/contexa/admin` | Contexa's own administrator account, apart from your users: the password, then a code by mail or a passkey | Contexa's administrator account, on Contexa's sign-in page: the password, then a code by mail or a passkey (the sample application takes the password alone) |
 
 With SANDBOX, a CHALLENGE sends the user to Contexa's additional verification (`/contexa/step-up`:
 a passkey, or a one-time code by mail); your application's sign-in and session stay as they were.
@@ -138,7 +174,7 @@ Everything is asked interactively; options are for scripts and CI.
 |---|---|
 | `--provider <ollama\|openai\|anthropic\|dedicated\|hybrid>` | AI model provider. Without this option a script gets the model the project was set up with, else `dedicated` where the Contexa model is installed (or `--llm-url` names its server), else `ollama` on a computer with a graphics card for it, and is asked to name another one on a computer without. What Contexa reads about a request to decide on it is sent to OpenAI or Anthropic when you choose one of them. `dedicated` is [the Contexa model on your own computer](#the-contexa-model-on-your-own-computer); `hybrid` adds a cloud model for the second look |
 | `--llm-url <url>` | A Contexa model server you already run (`http://host:18100`); this computer then needs no graphics card |
-| `--mode <sandbox\|full>` | Security mode: `sandbox` (default, Contexa kept apart from your application) or `full` (Contexa is your application's main security). Without it the CLI uses `sandbox`, except `full` for the sample application it creates in an empty folder |
+| `--mode <sandbox\|full>` | Security mode: `sandbox` (the application handles sign-in and authorization) or `full` (Contexa handles all of it). Asked during the setup when left out; with `--yes` it is `sandbox`, and `full` for the sample application |
 | `--ownership <host\|contexa>` | Former name of `--mode`, still accepted: `host` = `sandbox`, `contexa` = `full`. Given together with `--mode`, the two must agree |
 | `--yes` | Do not ask; use the defaults |
 | `--dir <path>` | Project folder (default: current folder) |

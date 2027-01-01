@@ -76,11 +76,15 @@ const local = require('./local-infra');
 const { modelToInstall } = require('./model-install');
 const { GGUF, activeModel, releaseSource } = require('./model-store');
 const { pullOllamaModelWithProgress } = require('./ollama');
-const { checkDependencies, runCommandText } = require('./build-tool');
-const { hasCredential, readCredential, saveCredential, credentialsPath } = require('./credentials');
-const { sampleTarget, createSampleProject } = require('./sample-project');
-const { runApplication } = require('./app-runner');
-const { chooseSecurityMode, resolveSecurityMode, securityModeLines, warningArgs } = require('./ownership');
+const { checkDependencies } = require('./build-tool');
+const { readCredential, saveCredential, credentialsPath } = require('./credentials');
+const {
+  sampleTarget, createSampleProject, sampleContexaFiles, sampleProtectedSource, untouchedSample, removeSample,
+} = require('./sample-project');
+const { askedMode, chooseSecurityMode, resolveSecurityMode, securityModeLines, warningArgs } = require('./ownership');
+const { ask } = require('./ask');
+const { askWhere, askFolder, askMode, askModel, askCompany, askStart, existingKey } = require('./init-questions');
+const { finishInTerminal, printDone, printSummary } = require('./init-guide');
 
 const MODE = INSTALL_MODES.NORMAL;
 
@@ -124,23 +128,34 @@ function moduleList(dir, modules, limit = 6) {
   return names.length <= limit ? names.join(', ') : `${names.slice(0, limit).join(', ')} +${names.length - limit}`;
 }
 
-// `beforeSample(target)`: what would stop init later on is found out before the sample application is made.
-async function findApplication(opts, interactive, beforeSample = async () => {}) {
+// The application Contexa is added to. In a terminal the first question is whether that is a new sample application or one
+// of one's own, unless --dir names a project, or Contexa is in the project already. `beforeSample(target)`: what would stop
+// init later on is found out before the sample application is made. `run` remembers the sample, which is taken away again
+// when nothing was set up in it.
+async function findApplication(opts, interactive, beforeSample = async () => {}, run = {}) {
   let dir = path.resolve(opts.dir || process.cwd());
   let project = await detectProject(dir);
+  const sampleBefore = project.isSpring && !project.hasContexta ? await untouchedSample(dir) : null;
+
+  if (interactive && !opts.dir && !sampleBefore && (project.isSpring || project.ambiguousModules.length > 0)
+      && !project.hasContexta && !project.hasEnableAiSecurity) {
+    const target = await sampleTarget(path.dirname(dir));
+    const experienced = Object.keys((await local.loadState()).projects || {}).length > 0;
+    if (await askWhere({ target, project: path.basename(dir), experienced }) === 'sample') {
+      return makeSample(target, beforeSample, run);
+    }
+  }
 
   if (project.ambiguousModules.length > 0) {
     if (!interactive) {
       throw initError('MODULE_AMBIGUOUS', 'init.error.moduleAmbiguous',
         project.ambiguousModules.map(module => relative(dir, module)).join(', '));
     }
-    const { module } = await inquirer.prompt([{
-      type: 'rawlist',
-      name: 'module',
-      message: t('init.prompt.module'),
-      choices: project.ambiguousModules.map(module => ({ name: relative(dir, module), value: module })),
-    }]);
-    project = await detectProject(module);
+    const modules = await Promise.all(project.ambiguousModules.map(async module => ({
+      value: module, label: relative(dir, module), note: await isWebModule(module) ? t('init.prompt.module.web') : '',
+    })));
+    modules.sort((a, b) => Boolean(b.note) - Boolean(a.note));
+    project = await detectProject(await ask('module', t('init.prompt.module'), modules));
   }
 
   // A build with Spring Boot modules of which none is an application (a library build, or the source of Contexa
@@ -160,26 +175,39 @@ async function findApplication(opts, interactive, beforeSample = async () => {})
       throw initError('SPRING_BOOT_REQUIRED', 'init.error.notSpringBoot', relative(dir, project.buildFilePath));
     }
     const target = await sampleTarget(dir);
-    if (!project.noApplication) console.log(chalk.yellow(`  ${t('init.sample.none')}`));
-    let create = !interactive;
-    if (interactive) {
-      ({ create } = await inquirer.prompt([{
-        type: 'confirm',
-        name: 'create',
-        message: t('init.sample.confirm', target),
-        default: true,
-      }]));
-    }
-    if (!create) throw initError('CANCELLED', 'init.cancelled');
-    await beforeSample(target);
-    const sample = await createSampleProject(target);
-    console.log(chalk.green(`  v ${t('init.sample.created', sample.projectDir)}`));
-    dir = sample.projectDir;
-    project = await detectProject(dir);
-    project.createdSample = true;
-    project.sampleControllerPath = sample.sampleControllerPath;
+    if (!interactive) console.log(chalk.yellow(`  ${t('init.sample.none')}`));
+    if (!interactive || await askWhere({ target }) === 'sample') return makeSample(target, beforeSample, run);
+    dir = await askFolder(async folder => {
+      const found = await detectProject(folder).catch(() => null);
+      return Boolean(found && (found.isSpring || found.ambiguousModules.length > 0));
+    });
+    return findApplication({ ...opts, dir }, interactive, beforeSample, run);
+  }
+  if (sampleBefore) {
+    asSample(project, sampleBefore);
+    console.log(chalk.gray(`  ${t('init.sample.again')}`));
   }
   return { installRoot: dir, project };
+}
+
+const asSample = (project, sample) => Object.assign(project, { createdSample: true, sampleApp: sample.app });
+
+async function makeSample(target, beforeSample, run) {
+  await beforeSample(target);
+  const existed = await fs.pathExists(target);
+  const sample = await createSampleProject(target);
+  run.sample = { sample, existed };
+  console.log(chalk.green(`  v ${t('init.sample.created', sample.projectDir)}`));
+  return { installRoot: sample.projectDir, project: asSample(await detectProject(sample.projectDir), sample) };
+}
+
+// A module that serves pages or an API is more likely the one people sign in to.
+async function isWebModule(module) {
+  for (const file of ['pom.xml', 'build.gradle', 'build.gradle.kts']) {
+    const source = await fs.readFile(path.join(module, file), 'utf8').catch(() => '');
+    if (/spring-boot-starter-(?:web|webmvc|webflux|security)\b/.test(source)) return true;
+  }
+  return false;
 }
 
 // --- 2. checks before any change ------------------------------------------------------------
@@ -242,16 +270,13 @@ async function chooseMainClass(project, installRoot, interactive) {
     throw initError('MAIN_CLASS_AMBIGUOUS', 'init.error.mainClassAmbiguous',
       candidates.map(file => relative(installRoot, file)).join(', '));
   }
-  const { file } = await inquirer.prompt([{
-    type: 'rawlist',
-    name: 'file',
-    message: t('init.prompt.mainClass'),
-    choices: candidates.map(candidate => ({ name: relative(installRoot, candidate), value: candidate })),
-  }]);
-  return file;
+  const label = file => relative(installRoot, file);
+  const usual = file => /Application\.\w+$/.test(file);
+  return ask('file', t('init.prompt.mainClass'), [...candidates].sort((a, b) => usual(b) - usual(a))
+    .map(candidate => ({ value: candidate, label: label(candidate) })));
 }
 
-// --- 3. the one question --------------------------------------------------------------------
+// --- 3. the model ---------------------------------------------------------------------------
 
 // `serverReady`: the model server and its base model are on this computer already, so no room for them is asked for.
 function resolveDedicatedContext(opts, installRoot, interactive, previousProvider = null, serverReady = false) {
@@ -282,7 +307,7 @@ const MODEL_NOT_INSTALLED = {
   code: 'DEDICATED_MODEL_NOT_INSTALLED', error: 'init.error.dedicatedNotInstalled',
 };
 const MODEL_NOT_PUBLISHED = {
-  code: 'DEDICATED_MODEL_NOT_PUBLISHED', error: 'init.error.dedicatedNotPublished', choice: 'init.prompt.provider.notPublished',
+  code: 'DEDICATED_MODEL_NOT_PUBLISHED', error: 'init.error.dedicatedNotPublished', why: 'init.ask.model.notPublished',
 };
 
 // Why the dedicated model cannot be used on a computer that could run it, or null. Its model server has nothing to serve before
@@ -321,12 +346,13 @@ function openAiInUse(project, hostFiles) {
 // computer has it (or --llm-url names a server of it), and a general model in Ollama otherwise. In a terminal the model can be chosen
 // before it is on this computer: init then installs the published edition, after the plan was agreed to. A script downloads nothing
 // of that size unasked: it is told the command that installs it.
-async function chooseProvider(opts, previous, interactive, dedicatedContext) {
+async function chooseProvider(opts, previous, interactive, dedicatedContext, project = null) {
   const { hardware, eligibility } = dedicatedContext;
   const problem = eligibility && eligibility.eligible ? modelProblem(dedicatedContext) : null;
   const ollamaDecides = previous === 'ollama' || Boolean(hardware && graphicsForDecisions(hardware));
   const dedicatedReady = Boolean(eligibility && eligibility.eligible) && !problem && !dedicatedContext.openAiInUse;
   const asked = normalizeProvider(opts.provider)
+    || (interactive && dedicatedContext.remoteLlmUrl ? 'dedicated' : null)
     || (interactive ? null : previous || (dedicatedReady ? 'dedicated' : 'ollama'));
   if (asked) {
     if (isDedicatedProvider(asked) && !eligibility.eligible) {
@@ -341,41 +367,19 @@ async function chooseProvider(opts, previous, interactive, dedicatedContext) {
     return asked;
   }
   const installs = problem === MODEL_NOT_INSTALLED;
-  const usable = eligibility.eligible && (!problem || installs);
-  const contexaChoices = [
-    { name: t('init.prompt.provider.dedicated', eligibility.summary), value: 'dedicated',
-      blocked: problem ? t(problem.choice)
-        : t('init.prompt.provider.dedicatedDisabled', eligibility.recommendedSpec) },
-    { name: t('init.prompt.provider.hybrid', eligibility.summary), value: 'hybrid',
-      blocked: problem ? t(problem.choice)
-        : t('init.prompt.provider.hybridDisabled', eligibility.recommendedSpec) },
-  ];
-  const onCard = Boolean(graphicsForDecisions(hardware));
-  const selectable = [
-    ...(usable ? contexaChoices.map(({ name, value }) => ({
-      name: installs ? `${name} - ${t('init.prompt.provider.installs')}` : name, value,
-    })) : []),
-    ...(ollamaDecides ? [{ name: t(onCard ? 'init.prompt.provider.ollama' : 'init.prompt.provider.ollamaKept'), value: 'ollama' }] : []),
-    { name: t('init.prompt.provider.openai'), value: 'openai' },
-    { name: t('init.prompt.provider.anthropic'), value: 'anthropic' },
-  ];
-  // A rawlist numbers only the selectable choices and does not draw a disabled reason, so a model this computer
-  // cannot run is shown as a line with its reason above the numbered list, and the default counts selectable choices.
-  const unusable = [
-    ...(usable ? [] : contexaChoices.map(({ name, blocked }) => `${name} - ${blocked}`)),
-    ...(ollamaDecides ? [] : [t('init.prompt.provider.ollamaDisabled')]),
-    ...(onCard ? [] : [t('init.prompt.provider.noCard', graphicsSummary(hardware))]),
-  ];
-  const preferred = [previous, 'dedicated', 'ollama'].map(value => selectable.findIndex(choice => choice.value === value))
-    .find(index => index >= 0);
-  const { provider } = await inquirer.prompt([{
-    type: 'rawlist',
-    name: 'provider',
-    message: t('init.prompt.provider'),
-    default: preferred || 0,
-    choices: [...unusable.map(line => new inquirer.Separator(line)), ...selectable],
-  }]);
-  return provider;
+  const dedicated = eligibility.eligible && (!problem || installs) && !dedicatedContext.openAiInUse;
+  const why = dedicated ? null
+    : !eligibility.eligible ? t('init.ask.model.computer', eligibility.summary, eligibility.recommendedSpec)
+      : problem && !installs ? t(problem.why) : t('init.ask.model.openAiInUse');
+  const keepsPrevious = previous && (dedicated || !isDedicatedProvider(previous));
+  const model = await askModel({
+    kept: keepsPrevious ? { provider: previous, name: t(`init.model.${previous}`) } : null,
+    dedicated: dedicated && previous !== 'dedicated',
+    installs,
+    general: !dedicated && previous !== 'ollama' && Boolean(graphicsForDecisions(hardware)),
+    why,
+  });
+  return model === 'hosted' ? askCompany(project) : model;
 }
 
 // The admin-console account (the example application has the sample accounts). Contexa creates it
@@ -423,9 +427,8 @@ function generatePassword(length = 16) {
 async function ensureApiKey(provider, project, interactive) {
   const key = providerKey(provider);
   if (!key) return { source: null };
-  if (project.hostConfigKeys.has(key.property)) return { source: 'application' };
-  if (process.env[key.env]) return { source: 'environment', env: key.env };
-  if (await hasCredential(key.property)) return { source: 'saved' };
+  const existing = await existingKey(provider, project);
+  if (existing) return existing;
   if (!interactive) throw initError('API_KEY_REQUIRED', 'init.error.apiKeyMissing', key.env);
   const { value } = await inquirer.prompt([{
     type: 'password',
@@ -481,22 +484,20 @@ async function resolveLocalServices(opts, provider, interactive, previous, dedic
     const problem = plan.problems[0];
     if (!interactive) throw localProblemError(problem);
     const choices = [];
-    if (problem.code === 'DOCKER_STOPPED') {
-      choices.push({ name: t('init.problem.retryDocker'), value: 'retry' });
-    }
+    const offer = (value, key) => choices.push({ value, label: t(`init.problem.${key}`) });
+    if (problem.code === 'DOCKER_STOPPED') offer('retry', 'retryDocker');
+    // Docker installed now is not found by this run yet.
+    const installFirst = ['DOCKER_MISSING', 'DOCKER_COMPOSE_MISSING'].includes(problem.code);
+    if (installFirst) offer('cancel', 'installFirst');
     if (['OLLAMA_MISSING', 'OLLAMA_NOT_ON_CARD'].includes(problem.code)) {
-      choices.push({ name: t('init.problem.retryOllama'), value: 'retry' });
-      if (provider === 'ollama') choices.push({ name: t('init.problem.useOpenAi'), value: 'openai' });
+      offer('retry', 'retryOllama');
+      if (provider === 'ollama') offer('openai', 'useOpenAi');
     }
-    if (['DOCKER_MISSING', 'DOCKER_STOPPED', 'DOCKER_COMPOSE_MISSING'].includes(problem.code) && !external) {
-      choices.push({ name: t('init.problem.ownPostgres'), value: 'own-db' });
-    }
-    choices.push({ name: t('init.problem.cancel'), value: 'cancel' });
+    if ((installFirst || problem.code === 'DOCKER_STOPPED') && !external) offer('own-db', 'ownPostgres');
+    if (!installFirst) offer('cancel', 'cancel');
     console.log(chalk.yellow(`\n  ! ${t(`init.problem.${problem.code}`, ...(problem.args || []))}`));
     console.log(chalk.gray(`    ${t(`init.problem.${problem.code}.hint`)}`));
-    const { action } = await inquirer.prompt([{
-      type: 'rawlist', name: 'action', message: t('init.problem.question'), choices,
-    }]);
+    const action = await ask('action', t('init.problem.question'), choices);
     if (action === 'cancel') throw initError('CANCELLED', 'init.cancelled');
     if (action === 'openai') return { switchProvider: 'openai' };
     // Docker says only while it runs whether its containers reach the graphics card.
@@ -599,15 +600,6 @@ function printPlan(context) {
     out(t(securityMode === 'full' ? 'init.plan.annotationFull' : 'init.plan.annotationSandbox',
       relative(installRoot, mainClass)));
   }
-  if (context.securityModeChoice) {
-    // The security mode, why, and who does what, before anything changes.
-    const resolved = context.securityModeChoice;
-    console.log(chalk.white(`  ${t('ownership.title')}`));
-    for (const line of securityModeLines(resolved)) out(line);
-    for (const warning of resolved.warnings) {
-      console.log(chalk.yellow(`    ! ${t(warning, ...warningArgs(resolved, warning))}`));
-    }
-  }
   const configKey = editedSinceLastInit(context.existing, installRoot, configPlan.filePath) ? 'init.plan.configKept'
     : fs.existsSync(configPlan.filePath) ? 'init.plan.configUpdate' : 'init.plan.config';
   out(t(configKey, relative(installRoot, configPlan.filePath)));
@@ -615,6 +607,15 @@ function printPlan(context) {
   else out(t('init.plan.hostConfigKept'));
   if (project.hostOwnsDatabase === null) {
     console.log(chalk.yellow(`    ! ${t('init.plan.hostDatabaseUnknown', project.hostDatabaseReason)}`));
+  }
+  if (context.securityModeChoice) {
+    // The security mode, why, and who does what, before anything changes.
+    const resolved = context.securityModeChoice;
+    console.log(chalk.white(`  ${t('ownership.title')}`));
+    for (const line of securityModeLines(resolved, project.createdSample)) out(line);
+    for (const warning of resolved.warnings) {
+      console.log(chalk.yellow(`    ! ${t(warning, ...warningArgs(resolved, warning))}`));
+    }
   }
   console.log(chalk.white(`  ${t('init.plan.computer')}`));
   if (external) {
@@ -674,6 +675,7 @@ function printPlan(context) {
   if (context.bootDefaultUser) out(t('init.plan.bootUser', credentialsPath()));
   if (apiKey && apiKey.source === 'entered') out(t('init.plan.apiKeySaved', credentialsPath()));
   if (apiKey && apiKey.source === 'environment') out(t('init.plan.apiKeyEnv', apiKey.env));
+  if (context.asked) out(t('init.plan.otherModels'));
   console.log(chalk.gray(`  ${t('init.plan.undo')}`));
 }
 
@@ -697,9 +699,10 @@ async function applyProjectChanges(context) {
     { filePath: configPlan.filePath, kind: 'contexa-config' },
   ];
   if (!project.hasEnableAiSecurity) plannedFiles.push({ filePath: mainClass, kind: 'application-source' });
-  if (project.createdSample && project.sampleControllerPath) {
-    plannedFiles.push({ filePath: project.sampleControllerPath, kind: 'application-source' });
-  }
+  const sampleFiles = project.createdSample ? sampleContexaFiles(project.projectDir, project.sampleApp, securityMode) : [];
+  const protectedSource = project.createdSample ? sampleProtectedSource(project.projectDir, project.sampleApp) : null;
+  if (protectedSource) plannedFiles.push({ filePath: protectedSource, kind: 'application-source' });
+  for (const { filePath } of sampleFiles) plannedFiles.push({ filePath, kind: 'sample-source' });
   if (configPlan.importTarget) plannedFiles.push({ filePath: configPlan.importTarget, kind: 'config-import' });
 
   const transactionId = await beginInstallTransaction(installRoot, {
@@ -735,8 +738,13 @@ async function applyProjectChanges(context) {
       annotation.succeed(t('init.step.annotationDone', relative(installRoot, result.filePath)));
     }
 
-    if (project.createdSample && project.sampleControllerPath) {
-      const sampleProtectable = await injectSampleProtectable(project.sampleControllerPath);
+    for (const { filePath, content } of sampleFiles) {
+      await fs.ensureDir(path.dirname(filePath));
+      await fs.writeFile(filePath, content);
+      await recordChange(installRoot, filePath, { kind: 'sample-source', generated: true, reason: 'sample application' }, MODE);
+    }
+    if (protectedSource) {
+      const sampleProtectable = await injectSampleProtectable(protectedSource);
       if (sampleProtectable.changed) {
         await recordChange(installRoot, sampleProtectable.filePath, {
           kind: 'application-source',
@@ -875,168 +883,20 @@ async function ensureStateIgnored(installRoot) {
   }
 }
 
-// --- 6. done ---------------------------------------------------------------------------------
-
-function printDone(context) {
-  const { project, installRoot, mainClass, configPlan, apiKey, securityMode, bootDefaultUser, administrator, external,
-    provider, models, database, mailUi, ollamaUrl } = context;
-  const rel = file => relative(installRoot, file);
-  const heading = key => console.log(chalk.white(`\n  ${t(key)}`));
-  const bullet = text => console.log(chalk.gray(`    - ${text}`));
-  const row = (labelKey, text) => console.log(`    ${chalk.white(t(labelKey).padEnd(12))}${text}`);
-  const address = 'http://localhost:8080';
-  const label = { ollama: 'Ollama', openai: 'OpenAI', anthropic: 'Anthropic' }[provider] || provider;
-  const saved = key => configValue(context.saved.settingsFile, context.saved.hostFiles, key);
-  // The sample accounts: of the sample application made just now, and of any application that turns them on.
-  const sampleAccounts = project.createdSample
-    || (saved('contexa.iam.seed.accounts.enabled') === 'true' && !saved('contexa.iam.seed.admin.password'));
-
-  console.log(chalk.green(`\n  ${t('init.done.title')}`));
-
-  // What the installer changed: the three files of the project, nothing hidden.
-  heading('init.done.changed');
-  bullet(t('init.done.changed.build', rel(project.buildFilePath)));
-  if (!project.hasEnableAiSecurity) {
-    bullet(t(securityMode === 'full' ? 'init.done.changed.annotationFull' : 'init.done.changed.annotationSandbox',
-      rel(mainClass)));
-  }
-  bullet(t('init.done.changed.config', rel(configPlan.filePath)));
-  if (configPlan.importTarget) bullet(t('init.done.changed.import', rel(configPlan.importTarget)));
-
-  // What the person does now, in order, each step one line; the account with its password is part of the step.
-  heading('init.done.next');
-  let number = 0;
-  const step = text => console.log(chalk.white(`    ${++number}. ${text}`));
-  if (external) step(t('init.done.step.dbPassword', external.username, external.url));
-  step(t('init.done.run'));
-  // A folder below the current one reads best as a relative path, anything else as absolute.
-  // Both sides as real paths, so a symbolic link in either (macOS /var) does not hide the relation.
-  const real = dir => {
-    try { return (require('fs').realpathSync.native || require('fs').realpathSync)(dir); } catch { return dir; }
-  };
-  const below = relative(real(process.cwd()), real(installRoot));
-  const runDir = below.startsWith('..') ? installRoot : below;
-  if (runDir !== '.') console.log(chalk.cyan(`         cd ${runDir}`));
-  for (const line of runCommandText(project).split('\n')) console.log(chalk.cyan(`         ${line}`));
-  if (securityMode === 'full') {
-    if (sampleAccounts || administrator) {
-      step(t('init.done.step.console', `${address}/contexa/admin`, address));
-      if (sampleAccounts) {
-        step(t('init.done.step.signInSample'));
-      } else {
-        step(t('init.done.step.signInAdmin', administrator.username, administrator.password, credentialsPath()));
-      }
-    } else {
-      step(t('init.done.step.signInOwnFull'));
-    }
-    step(mailUi ? t('init.done.step.code', mailUi) : t('init.done.step.codeMail'));
-  } else {
-    if (bootDefaultUser) {
-      step(t('init.done.step.signInBoot', bootDefaultUser.username, bootDefaultUser.password, credentialsPath()));
-    } else if (!project.createdSample) {
-      step(t('init.done.step.signInOwn'));
-    }
-    if (sampleAccounts || administrator) {
-      step(t('init.done.step.console', `${address}/contexa/admin`, address));
-      if (sampleAccounts) {
-        step(t('init.done.step.signInSample'));
-      } else {
-        step(t('init.done.step.signInAdminHost', administrator.username, administrator.password, credentialsPath()));
-      }
-      step(mailUi ? t('init.done.step.code', mailUi) : t('init.done.step.codeMail'));
-    }
-  }
-
-  // What was set up on this computer, with every value a person might look for. Nothing here has to be typed
-  // anywhere: the settings file of the project already holds it.
-  heading('init.done.ready');
-  if (external) {
-    row('init.done.label.database', t('init.done.ready.databaseExternal', external.url, external.username));
-  } else if (database) {
-    row('init.done.label.database', t('init.done.ready.database', database.database, database.url));
-    row('', t('init.done.ready.databaseLogin', database.username, database.password));
-    row('', chalk.gray(t('init.done.ready.databaseNote')));
-  }
-  if (provider === 'ollama' || (isDedicatedProvider(provider) && !context.dedicatedBaseUrl)) {
-    row('init.done.label.model', t('init.done.ready.modelOllama', ollamaUrl || 'http://127.0.0.1:11434', models.chat,
-      models.embedding));
-  } else if (provider === 'dedicated') {
-    const l1Model = (context.dedicatedTierSpec && context.dedicatedTierSpec.l1ModelName) || DEDICATED_MODEL;
-    row('init.done.label.model', t('init.done.ready.modelDedicated',
-      context.dedicatedBaseUrl, l1Model, models.embedding, context.ollamaEmbeddingUrl || ollamaUrl || 'http://127.0.0.1:11434'));
-  } else if (provider === 'hybrid') {
-    const l1Model = (context.dedicatedTierSpec && context.dedicatedTierSpec.l1ModelName) || DEDICATED_MODEL;
-    const keyWhere = !apiKey || !apiKey.source ? '-'
-      : apiKey.source === 'environment' ? t('init.done.apiKey.env', apiKey.env)
-        : apiKey.source === 'application' ? t('init.done.apiKey.app')
-          : t('init.done.apiKey.file', credentialsPath());
-    row('init.done.label.model', t('init.done.ready.modelHybrid',
-      context.dedicatedBaseUrl, l1Model, keyWhere, models.embedding, context.ollamaEmbeddingUrl || ollamaUrl || 'http://127.0.0.1:11434'));
-  } else {
-    const keyWhere = !apiKey || !apiKey.source ? '-'
-      : apiKey.source === 'environment' ? t('init.done.apiKey.env', apiKey.env)
-        : apiKey.source === 'application' ? t('init.done.apiKey.app')
-          : t('init.done.apiKey.file', credentialsPath());
-    if (provider === 'openai') {
-      row('init.done.label.model', t('init.done.ready.modelOpenAi', label, keyWhere, OPENAI_EMBEDDING_MODEL));
-    } else {
-      row('init.done.label.model', t('init.done.ready.modelHosted', label, keyWhere, models.embedding,
-        ollamaUrl || 'http://127.0.0.1:11434'));
-    }
-  }
-  if (context.dedicatedNext) row('', chalk.yellow(t('init.done.ready.dedicatedNext')));
-  if (mailUi) row('init.done.label.inbox', t('init.done.ready.inbox', mailUi));
-  // ENFORCE is what the engine does when no file sets a mode.
-  const mode = (saved('contexa.security.zerotrust.mode') || 'ENFORCE').toUpperCase();
-  row('init.done.label.mode', mode === 'SHADOW' ? t('init.done.mode')
-    : t(mode === 'ENFORCE' ? 'init.done.mode.enforce' : 'init.done.mode.other', mode));
-  row('init.done.label.sign', t(securityMode === 'full' ? 'init.done.signInContexa' : 'init.done.signInApp'));
-  if (administrator || bootDefaultUser || (apiKey && ['entered', 'saved'].includes(apiKey.source))) {
-    row('init.done.label.passwords', t('init.done.ready.passwords', credentialsPath()));
-  }
-
-  heading('init.done.links');
-  row('init.done.label.site', 'https://ctxa.ai');
-  row('init.done.label.docs', t('init.done.links.docsUrl'));
-  row('init.done.label.demo', 'https://demo.ctxa.ai');
-
-  console.log(chalk.gray(`\n  ${t('init.done.doctor')}`));
-  console.log(chalk.gray(`  ${t('init.done.reset')}`));
-}
-
-async function offerRun(context) {
-  const { project } = context;
-  const { run } = await inquirer.prompt([{
-    type: 'confirm', name: 'run', message: t('init.run.confirm'), default: true,
-  }]);
-  if (!run) return;
-  console.log(chalk.gray(`\n  ${t('init.run.starting', runCommandText(project).split('\n').join(' ; '))}\n`));
-  const result = await runApplication(project, {
-    onStarted: ({ port }) => {
-      console.log(chalk.green(`\n  v ${t('init.run.started', `http://localhost:${port}`)}`));
-      console.log(chalk.gray(`    ${t('init.run.console', `http://localhost:${port}/contexa/admin`)}`));
-      console.log(chalk.gray(`    ${t('init.run.stop')}\n`));
-    },
-  });
-  if (result.outcome === 'failed') {
-    console.log(chalk.red(`\n  x ${t('init.run.failed')}`));
-    if (result.summary) console.log(chalk.gray(result.summary.split('\n').map(line => `    ${line}`).join('\n')));
-    console.log(chalk.yellow(`  -> ${t(result.hint)}`));
-    process.exitCode = 1;
-  }
-}
-
 // --- main ------------------------------------------------------------------------------------
 
 // A model this run put in place is taken out again when a later step fails; the one of `contexa model install` (opts.model) is
 // taken out by that command.
 async function executeInit(opts) {
-  const run = { model: null, done: false };
+  const run = { model: null, sample: null, done: false };
   try {
     return await setUp(opts, run);
   } catch (error) {
     if (run.model && !run.done) await run.model.undo();
     throw error;
+  } finally {
+    // A sample application in which nothing was set up is not left behind.
+    if (run.sample && !run.done) await removeSample(run.sample.sample, run.sample.existed).catch(() => {});
   }
 }
 
@@ -1059,10 +919,12 @@ async function setUp(opts, run) {
   const beforeSample = async target => {
     if (!interactive || opts.provider) await chooseProvider(opts, null, interactive, await contextFor(target, null));
   };
-  const { installRoot, project } = await findApplication(opts, interactive, beforeSample);
+  const { installRoot, project } = await findApplication(opts, interactive, beforeSample, run);
   const { warnings } = checkProject(project);
-  console.log(chalk.green(`  v ${t('init.found', project.projectName || path.basename(project.projectDir),
-    project.buildTool === 'maven' ? 'Maven' : 'Gradle', project.springBootVersion || '?')}`));
+  if (!run.sample) {
+    console.log(chalk.green(`  v ${t('init.found', project.projectName || path.basename(project.projectDir),
+      project.buildTool === 'maven' ? 'Maven' : 'Gradle', project.springBootVersion || '?')}`));
+  }
   for (const warning of warnings) console.log(chalk.yellow(`  ! ${warning}`));
 
   const existing = await fs.pathExists(manifestPath(installRoot, MODE))
@@ -1070,14 +932,15 @@ async function setUp(opts, run) {
   if (existing && project.hasContexta) console.log(chalk.gray(`  ${t('init.again')}`));
 
   const mainClass = await chooseMainClass(project, installRoot, interactive);
-  // SANDBOX unless --mode full (or its former name --ownership contexa) is given; the sample application made in an
-  // empty folder gets FULL without an option, and an annotation already there keeps its mode.
-  const securityModeChoice = resolveSecurityMode(project, modeChoice);
+  // An annotation already there keeps its mode, and an option answers the question. In a script it is SANDBOX without an
+  // option, and FULL for the sample application made in an empty folder.
+  const asksMode = interactive && !modeChoice.chosen && !project.hasEnableAiSecurity;
+  const securityModeChoice = resolveSecurityMode(project, asksMode ? askedMode(await askMode(project)) : modeChoice);
   const securityMode = securityModeChoice.securityMode;
 
   const previousProvider = existing && existing.metadata && existing.metadata.provider;
   const dedicatedContext = await contextFor(installRoot, previousProvider, project);
-  let provider = await chooseProvider(opts, previousProvider, interactive, dedicatedContext);
+  let provider = await chooseProvider(opts, previousProvider, interactive, dedicatedContext, project);
   refuseSharedOpenAiConnection(provider, dedicatedContext);
   if (!opts.model && isDedicatedProvider(provider) && modelProblem(dedicatedContext) === MODEL_NOT_INSTALLED) {
     dedicatedContext.model = await modelToInstall(releaseSource(catalog.adapter.release, dedicatedContext.eligibility.tierSpec.form));
@@ -1137,20 +1000,25 @@ async function setUp(opts, run) {
     installRoot, project, mainClass, securityMode, securityModeChoice, configPlan, provider,
     services: plan, external, models, apiKey, missingModels, existing, administrator, bootDefaultUser,
     dedicatedTierSpec, remoteLlmUrl: isDedicatedProvider(provider) ? dedicatedContext.remoteLlmUrl : null,
-    newModel, slow,
+    newModel, slow, asked: interactive && !opts.provider,
     // This computer could run the Contexa model, and only the model is not there yet.
     dedicatedNext: provider === 'ollama' && Boolean(dedicatedContext.eligibility && dedicatedContext.eligibility.eligible)
       && modelProblem(dedicatedContext) === MODEL_NOT_INSTALLED && !dedicatedContext.openAiInUse,
   };
-  printPlan(context);
   if (interactive) {
-    const { proceed } = await inquirer.prompt([{
-      type: 'confirm', name: 'proceed', message: t('init.plan.confirm'), default: true,
-    }]);
-    if (!proceed) {
+    printSummary(context);
+    let start = await askStart();
+    if (start === 'details') {
+      printPlan(context);
+      console.log('');
+      start = await askStart({ details: false });
+    }
+    if (!start) {
       console.log(chalk.yellow(`\n  ${t('init.cancelled')}\n`));
       return;
     }
+  } else {
+    printPlan(context);
   }
   console.log('');
 
@@ -1227,8 +1095,8 @@ async function setUp(opts, run) {
 
   // What the files say now: contexa overwrites neither a setting of the application nor a settings file edited by hand.
   context.saved = await projectSettings(project);
-  printDone(context);
-  if (interactive && !opts.model) await offerRun(context);
+  if (interactive && !opts.model) await finishInTerminal(context);
+  else await printDone(context);
   console.log('');
   return { project };
 }

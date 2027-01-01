@@ -11,6 +11,9 @@ const {
   applicationName,
   sampleTarget,
   createSampleProject,
+  sampleProtectedSource,
+  untouchedSample,
+  removeSample,
 } = require('../src/core/sample-project');
 const { MVNW, MVNW_CMD, WRAPPER_PROPERTIES } = require('../src/templates/maven-wrapper');
 const { detectSpringProject } = require('../src/core/detector');
@@ -56,7 +59,7 @@ test('createSampleProject writes a Spring Boot 4.2 Maven application with the sc
     const result = await createSampleProject(target);
     assert.equal(result.projectDir, target);
     assert.equal(result.name, 'shop');
-    assert.equal(result.sampleControllerPath, path.join(target, 'src/main/java/com/example/shop/OrderController.java'));
+    assert.deepEqual({ pkg: result.app.pkg, main: result.app.main }, { pkg: 'com.example.shop', main: 'ShopApplication' });
 
     assert.equal(SAMPLE_SPRING_BOOT_VERSION, releaseManifest.dependencyVersions.sampleSpringBoot);
     assert.equal(SAMPLE_SPRING_BOOT_VERSION, '4.2.0');
@@ -88,10 +91,18 @@ test('createSampleProject writes a Spring Boot 4.2 Maven application with the sc
     assert.match(main, /^package com\.example\.shop;$/m);
     assert.match(main, /@SpringBootApplication\npublic class ShopApplication \{/);
     assert.match(main, /SpringApplication\.run\(ShopApplication\.class, args\)/);
-    const orderController = await fs.readFile(path.join(target, 'src/main/java/com/example/shop/OrderController.java'), 'utf8');
-    assert.doesNotMatch(orderController, /@Protectable/, 'sample starts as plain Spring Boot so reset compiles cleanly');
-    assert.doesNotMatch(orderController, /io\.contexa/, 'sample starts without Contexa imports before init');
-    assert.match(orderController, /@GetMapping\("\/api\/orders"\)/);
+    const classes = path.join(target, 'src/main/java/com/example/shop');
+    for (const name of await fs.readdir(classes)) {
+      const source = await fs.readFile(path.join(classes, name), 'utf8');
+      assert.doesNotMatch(source, /@Protectable|io\.contexa/, `${name}: the sample starts as plain Spring Boot, so it compiles after a reset`);
+    }
+    const service = sampleProtectedSource(target, result.app);
+    assert.equal(service, path.join(classes, 'DocumentService.java'));
+    assert.match(await fs.readFile(service, 'utf8'), /public Document open\(Document document\)/);
+    assert.match(pom, /<artifactId>spring-boot-starter-thymeleaf<\/artifactId>/);
+    for (const page of ['templates/documents.html', 'templates/document.html', 'static/css/app.css']) {
+      assert.ok(await fs.pathExists(path.join(target, 'src/main/resources', page)), page);
+    }
   } finally { await fs.remove(dir); }
 });
 
@@ -141,18 +152,39 @@ test('injectSampleProtectable adds @Protectable idempotently while leaving sampl
   const dir = await tempDir();
   try {
     const target = path.join(dir, 'Shop');
-    const { sampleControllerPath } = await createSampleProject(target);
-    const before = await fs.readFile(sampleControllerPath, 'utf8');
+    const sample = await createSampleProject(target);
+    const service = sampleProtectedSource(target, sample.app);
+    const before = await fs.readFile(service, 'utf8');
     assert.doesNotMatch(before, /@Protectable/);
 
-    const first = await injectSampleProtectable(sampleControllerPath);
+    const first = await injectSampleProtectable(service);
     assert.equal(first.changed, true);
-    const after = await fs.readFile(sampleControllerPath, 'utf8');
+    const after = await fs.readFile(service, 'utf8');
     assert.match(after, /^import io\.contexa\.contexacommon\.annotation\.Protectable;$/m);
-    assert.match(after, /^\s+@Protectable\r?\n\s+@GetMapping\("\/api\/orders"\)/m);
+    assert.match(after, /^\s+@Protectable\(sync = true\)\r?\n\s+public Document open\(/m);
 
-    const second = await injectSampleProtectable(sampleControllerPath);
+    const second = await injectSampleProtectable(service);
     assert.equal(second.changed, false);
-    assert.equal(await fs.readFile(sampleControllerPath, 'utf8'), after);
+    assert.equal(await fs.readFile(service, 'utf8'), after);
+  } finally { await fs.remove(dir); }
+});
+
+test('the sample is recognized while it is as it was made, and is taken away without the files of others', async () => {
+  const dir = await tempDir();
+  try {
+    const target = path.join(dir, 'Shop');
+    const made = await createSampleProject(target);
+    assert.deepEqual(await untouchedSample(target), made);
+    await fs.appendFile(path.join(target, 'pom.xml'), '<!-- mine -->\n');
+    assert.equal(await untouchedSample(target), null, 'an edited sample is a project of one\'s own');
+    assert.equal(await untouchedSample(dir), null);
+
+    await fs.outputFile(path.join(target, 'src/main/java/com/example/shop/Mine.java'), 'class Mine {}\n');
+    await removeSample(made, false);
+    assert.deepEqual(await fs.readdir(target, { recursive: true }).then(all => all.filter(name => name.endsWith('.java')).map(name => path.basename(name))), ['Mine.java']);
+    await fs.remove(target);
+    await createSampleProject(target);
+    await removeSample(made, false);
+    assert.equal(await fs.pathExists(target), false, 'nothing is left of it');
   } finally { await fs.remove(dir); }
 });
