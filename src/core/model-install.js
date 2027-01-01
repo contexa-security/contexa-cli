@@ -27,8 +27,8 @@ async function modelToInstall(source, bundle = null) {
     async place(serverPlan) {
       const spinner = ora({ text: t('models.step.placing'), discardStdin: false }).start();
       try {
-        const { rank, files } = await store.placeEdition(source);
-        Object.assign(model, { rank, files });
+        const record = await store.placeEdition(source);
+        Object.assign(model, { rank: record.rank, files: record.files, agents: record.agents });
         placed = true;
         await store.setModelState({
           current: source.edition, previous: source.edition === before.current ? before.previous : before.current,

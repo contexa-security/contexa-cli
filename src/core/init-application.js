@@ -1049,6 +1049,7 @@ async function setUp(opts, run) {
     ollamaEmbeddingBaseUrl: ollamaEmbeddingUrl,
     dedicatedBaseUrl,
     dedicatedTierSpec,
+    dedicatedForAgents: Boolean(!dedicatedContext.remoteLlmUrl && dedicatedContext.model && dedicatedContext.model.agents),
     mail: prepared.endpoints.mail,
     chatModel: models.chat,
     embeddingModel: models.embedding,

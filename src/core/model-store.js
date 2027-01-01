@@ -8,7 +8,9 @@
 // An edition has one of two forms. An adapter is what Contexa trained: the server loads it onto the public base model, which it
 // downloads itself at a pinned commit. A merged model has the adapter in it and was made 4 bits beforehand: a graphics card of
 // 8 GB runs it as it is, without the base model. A GGUF file is the same merged model for Ollama, on a computer without such a
-// card. An edition is named after what is in it: the commit of a published release, or
+// card. An edition can have a second adapter beside its own, in `agents/`, which judges the requests of AI agents. A card of
+// 8 GB then gets the base model made 4 bits beforehand, in `base/`, and both adapters laid on it.
+// An edition is named after what is in it: the commit of a published release, or
 // a short identifier made of the sha256 of a local folder's files. model.json keeps the sha256 of every file, so a changed file
 // is found later.
 
@@ -27,17 +29,26 @@ const CONFIG_FILE = 'adapter_config.json';
 const ADAPTER = 'adapter';
 const MERGED_4BIT = 'merged-4bit';
 const GGUF = 'gguf';
+// Two adapters and the 4-bit base model they are laid on.
+const ADAPTERS_4BIT = 'adapters-4bit';
 const MODEL_CONFIG = 'config.json';
+// The folders of an edition beside its top: the adapter for the requests of agents, and the 4-bit base model.
+const AGENTS = 'agents/';
+const BASE = 'base/';
 // What an edition of each form cannot do without.
+const ADAPTER_FILES = [CONFIG_FILE, 'adapter_model.safetensors'];
+const WHOLE_MODEL = [MODEL_CONFIG, 'model.safetensors', 'tokenizer.json', 'tokenizer_config.json'];
+const within = (folder, names) => names.map(name => `${folder}${name}`);
 const NEEDED = {
-  [ADAPTER]: [CONFIG_FILE, 'adapter_model.safetensors'],
-  [MERGED_4BIT]: [MODEL_CONFIG, 'model.safetensors', 'tokenizer.json', 'tokenizer_config.json'],
+  [ADAPTER]: ADAPTER_FILES,
+  [MERGED_4BIT]: WHOLE_MODEL,
   [GGUF]: [],
+  [ADAPTERS_4BIT]: [...ADAPTER_FILES, ...within(AGENTS, ADAPTER_FILES), ...within(BASE, WHOLE_MODEL)],
 };
 // Where the files of a form lie in a published repository.
-const FOLDER = { [ADAPTER]: '', [MERGED_4BIT]: `${MERGED_4BIT}/`, [GGUF]: `${GGUF}/` };
+const FOLDER = { [ADAPTER]: '', [MERGED_4BIT]: `${MERGED_4BIT}/`, [GGUF]: `${GGUF}/`, [ADAPTERS_4BIT]: '' };
 const isGguf = name => name.endsWith('.gguf');
-const FILE_NAME = /^\w[\w.-]*$/;
+const FILE_NAME = /^(?:(?:agents|base)\/)?\w[\w.-]*$/;
 const EDITION = /^(?:[0-9a-f]{12}|[0-9a-f]{40})$/;
 const SHA256 = /^[0-9a-f]{64}$/;
 // The kinds of files a model is made of. None of them can run code when it is read; Python's own format (pickle: .bin, .pt, .pkl and
@@ -60,6 +71,9 @@ async function sha256File(file) {
   return hash.digest('hex');
 }
 
+// Whether the edition has an adapter of its own for the requests of agents.
+const forAgents = files => Boolean(files[`${AGENTS}${CONFIG_FILE}`]);
+
 // --- what is installed ------------------------------------------------------------------------
 
 const isEditionName = value => EDITION.test(value || '');
@@ -81,7 +95,7 @@ async function setModelState({ current, previous }) {
 async function readEdition(edition) {
   if (!edition) return null;
   const record = await fs.readJson(path.join(editionDir(edition), 'model.json')).catch(() => null);
-  return record && record.files ? { form: ADAPTER, ...record, dir: editionDir(edition) } : null;
+  return record && record.files ? { form: ADAPTER, ...record, agents: forAgents(record.files), dir: editionDir(edition) } : null;
 }
 
 async function activeModel() {
@@ -107,11 +121,15 @@ async function removeEdition(edition) {
 // A source is { edition, form, files: { name: sha256 }, origin } plus where to read the files: `folder`, or `urlOf` with the
 // `token` that opens them when they are not public.
 
-const filesIn = dir => fs.readdir(dir, { withFileTypes: true })
-  .then(entries => entries.filter(entry => entry.isFile()).map(entry => entry.name), () => []);
+const filesIn = async dir => {
+  const names = folder => fs.readdir(path.join(dir, folder), { withFileTypes: true })
+    .then(entries => entries.filter(entry => entry.isFile()).map(entry => `${folder}${entry.name}`), () => []);
+  return [...await names(''), ...await names(AGENTS), ...await names(BASE)];
+};
 
 // The form of the edition in a folder, told by the files in it.
 function formOf(there) {
+  if (there.includes(`${BASE}${MODEL_CONFIG}`)) return ADAPTERS_4BIT;
   if (there.includes(CONFIG_FILE)) return ADAPTER;
   if (there.includes(MODEL_CONFIG)) return MERGED_4BIT;
   return there.some(isGguf) ? GGUF : ADAPTER;
@@ -119,15 +137,24 @@ function formOf(there) {
 
 const folderForm = async folder => formOf(await filesIn(path.resolve(folder)));
 
-// Of an adapter's folder only the adapter is taken, of one with a GGUF file only that; of a merged model every file of a plain kind,
-// because the server reads the tokenizer and the chat template from there as well.
+// The files of an edition among those of its folder. Of an adapter's folder only the adapter is taken, with the one for the
+// requests of agents when it is there; of one with a GGUF file only that; of a merged model, and of a base model that comes with
+// the adapters, every file of a plain kind, because the server reads the tokenizer and the chat template from there as well.
+function editionFiles(form, there) {
+  const plain = there.filter(name => FILE_NAME.test(name) && PLAIN.test(name));
+  if (form === GGUF) return plain.filter(name => isGguf(name) && !name.includes('/'));
+  if (form === MERGED_4BIT) return plain.filter(name => !name.includes('/'));
+  const agents = there.some(name => name.startsWith(AGENTS)) ? within(AGENTS, ADAPTER_FILES) : [];
+  return [...ADAPTER_FILES, ...agents, ...(form === ADAPTERS_4BIT ? plain.filter(name => name.startsWith(BASE)) : [])];
+}
+
 async function folderSource(folder) {
   const dir = path.resolve(folder);
   const there = await filesIn(dir);
   const form = formOf(there);
-  const missing = NEEDED[form].filter(name => !there.includes(name));
+  const names = editionFiles(form, there).sort();
+  const missing = [...new Set([...NEEDED[form], ...names])].filter(name => !there.includes(name));
   if (missing.length) throw modelError('MODEL_ADAPTER_INCOMPLETE', 'models.error.adapterIncomplete', dir, missing.join(', '));
-  const names = form === ADAPTER ? NEEDED[ADAPTER] : there.filter(name => FILE_NAME.test(name) && PLAIN.test(name) && (form !== GGUF || isGguf(name))).sort();
   if (form === GGUF && names.length > 1) throw modelError('MODEL_ADAPTER_UNFIT', 'models.error.ggufMany', dir);
   await fittingRank(form, dir, names);
   const files = {};
@@ -139,20 +166,30 @@ async function folderSource(folder) {
 
 // The published release the catalog names, in the form this computer runs, or null while it names none. A release is a
 // repository, the commit (never a branch or a tag, which can move to other files) and the sha256 of each file; anything less is
-// refused. The adapter lies at the top of the repository, the merged model in a folder of its own.
-function releaseSource(release, form = ADAPTER) {
-  const { repository, commit, files: adapterFiles = {}, merged4bit = {}, gguf = {} } = release || {};
+// refused. The adapter lies at the top of the repository, the merged model in a folder of its own, and so do the adapter for the
+// requests of agents and the 4-bit base model of a release that has them (`agents`, `base4bit`).
+function releaseSource(release, wantedForm = ADAPTER) {
+  const { repository, commit, files: adapterFiles = {}, merged4bit = {}, gguf = {}, agents = {}, base4bit = {} } = release || {};
   if (!repository && !commit && Object.keys(adapterFiles).length === 0) return null;
-  const files = { [ADAPTER]: adapterFiles, [MERGED_4BIT]: merged4bit, [GGUF]: gguf }[form];
+  // Two adapters cannot be merged into one model: a card that runs a merged model gets them with the base model made small.
+  const form = wantedForm === MERGED_4BIT && Object.keys(base4bit).length && !Object.keys(merged4bit).length ? ADAPTERS_4BIT : wantedForm;
+  const inFolder = (folder, listed) => Object.fromEntries(Object.entries(listed).map(([name, sha256]) => [`${folder}${name}`, sha256]));
+  const adapters = { ...adapterFiles, ...inFolder(AGENTS, agents) };
+  const files = {
+    [ADAPTER]: adapters, [MERGED_4BIT]: merged4bit, [GGUF]: gguf, [ADAPTERS_4BIT]: { ...adapters, ...inFolder(BASE, base4bit) },
+  }[form];
   const names = Object.keys(files);
+  const wanted = [...NEEDED[form], ...(form === ADAPTER && Object.keys(agents).length ? within(AGENTS, ADAPTER_FILES) : [])];
   const complete = REPOSITORY.test(repository || '') && /^[0-9a-f]{40}$/.test(commit || '')
-    && NEEDED[form].every(name => names.includes(name)) && (form !== GGUF || (names.length === 1 && isGguf(names[0])))
+    && wanted.every(name => names.includes(name)) && (form !== GGUF || (names.length === 1 && isGguf(names[0])))
     && names.every(name => FILE_NAME.test(name) && PLAIN.test(name) && SHA256.test(files[name]));
   if (!complete) throw modelError('MODEL_RELEASE_INVALID', 'models.error.releaseInvalid');
   return {
     edition: commit,
     form,
     files,
+    // The oldest Contexa that can use the edition, where its release names one.
+    minimumContexa: release.minimumContexa || null,
     // Also from a mirror: the sha256 decides whether a file is used.
     urlOf: name => `${hubUrl()}/${repository}/resolve/${commit}/${FOLDER[form]}${name}`,
     origin: { type: 'release', repository, commit },
@@ -178,13 +215,20 @@ async function fittingRank(form, dir, names) {
     await checkGguf(path.join(dir, names[0]), dir);
     return null;
   }
-  const config = await fs.readJson(path.join(dir, form === ADAPTER ? CONFIG_FILE : MODEL_CONFIG)).catch(() => null);
+  const described = name => fs.readJson(path.join(dir, name)).catch(() => null);
   if (form === MERGED_4BIT) {
-    checkMerged(config || {}, dir);
+    checkMerged(await described(MODEL_CONFIG) || {}, dir);
     return null;
   }
-  if (!config) throw modelError('MODEL_ADAPTER_UNFIT', 'models.error.adapterUnreadable', CONFIG_FILE);
-  return adapterRank(config);
+  if (form === ADAPTERS_4BIT) checkMerged(await described(`${BASE}${MODEL_CONFIG}`) || {}, path.join(dir, BASE));
+  const ranks = [];
+  for (const name of names.filter(item => path.posix.basename(item) === CONFIG_FILE)) {
+    const config = await described(name);
+    if (!config) throw modelError('MODEL_ADAPTER_UNFIT', 'models.error.adapterUnreadable', name);
+    ranks.push(adapterRank(config, name));
+  }
+  // The server makes room for the larger one.
+  return Math.max(...ranks);
 }
 
 // Refuses a file that has the name of the safetensors format and something else in it: 8 bytes with the length of the header, the
@@ -235,13 +279,13 @@ function checkMerged(config, dir) {
 }
 
 // The adapter's LoRA rank; an adapter of another base model would load and decide at random, so it is refused.
-function adapterRank(config) {
+function adapterRank(config, name) {
   const base = config.base_model_name_or_path;
   if (base !== catalog.adapter.baseModel) {
     throw modelError('MODEL_ADAPTER_UNFIT', 'models.error.adapterBase', base || '-', catalog.adapter.baseModel);
   }
   if (!Number.isInteger(config.r) || config.r < 1) {
-    throw modelError('MODEL_ADAPTER_UNFIT', 'models.error.adapterUnreadable', CONFIG_FILE);
+    throw modelError('MODEL_ADAPTER_UNFIT', 'models.error.adapterUnreadable', name);
   }
   return config.r;
 }
@@ -266,6 +310,7 @@ async function placeEdition(source) {
     const files = {};
     for (const [name, expected] of Object.entries(source.files)) {
       const target = path.join(staging, name);
+      await fs.ensureDir(path.dirname(target));
       if (source.folder) await fs.copyFile(path.join(source.folder, name), target);
       else await download(source.urlOf(name), target, source.token);
       const sha256 = await sha256File(target);
@@ -282,6 +327,7 @@ async function placeEdition(source) {
       baseRevision: catalog.adapter.baseRevision,
       rank: await fittingRank(source.form, staging, Object.keys(files)),
       files,
+      ...(source.minimumContexa ? { minimumContexa: source.minimumContexa } : {}),
       installedAt: new Date().toISOString(),
     };
     await fs.writeFile(path.join(staging, 'model.json'), JSON.stringify(record, null, 2) + '\n');
@@ -294,6 +340,7 @@ async function placeEdition(source) {
 
 module.exports = {
   ADAPTER,
+  ADAPTERS_4BIT,
   GGUF,
   MERGED_4BIT,
   activeModel,

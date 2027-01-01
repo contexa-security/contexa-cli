@@ -9,7 +9,7 @@ const yaml = require('js-yaml');
 const { t } = require('./i18n');
 const local = require('./local-infra');
 const {
-  CONFIG_DIR_FILE, DEDICATED_MODEL, FALLBACK_FILE, FALLBACK_IMPORT, isContexaSettings,
+  AGENTS_SUFFIX, CONFIG_DIR_FILE, DEDICATED_MODEL, FALLBACK_FILE, FALLBACK_IMPORT, isContexaSettings,
 } = require('./injector/config');
 
 function resolvePlaceholder(value, environment = process.env) {
@@ -104,11 +104,17 @@ function embeddingServer({ settingsFile, hostFiles }) {
 // contexa names is downloaded by contexa). A value the application sets itself is never overwritten by contexa, so each is
 // told with the key, the file and the value it needs.
 // `inOllama`: Ollama runs the model from a file. `serverUrl`: where the model runs, or null when that is not known.
-async function modelSettingProblems(settings, { inOllama = false, serverUrl = null } = {}) {
+// `forAgents`: the edition in use has an adapter of its own for the requests of agents.
+async function modelSettingProblems(settings, { inOllama = false, serverUrl = null, forAgents = false } = {}) {
   const value = key => configValue(settings.settingsFile, settings.hostFiles, key);
   const problems = [];
   const model = value(inOllama ? 'contexa.llm.chat.ollama.model' : 'contexa.security.tiered.llm.layer1.model');
   if (model !== DEDICATED_MODEL) problems.push(t('models.project.otherModel', model || '-', DEDICATED_MODEL));
+  const agentKey = 'contexa.security.tiered.llm.layer1.agent-model';
+  const agentModel = forAgents ? value(agentKey) : null;
+  if (forAgents && agentModel !== `${DEDICATED_MODEL}${AGENTS_SUFFIX}`) {
+    problems.push(t('models.project.noAgentModel', agentKey, agentModel || '-', `${DEDICATED_MODEL}${AGENTS_SUFFIX}`));
+  }
   const priorityKey = 'contexa.llm.selection.chat.priority';
   const priority = value(priorityKey);
   const connection = inOllama ? 'ollama' : 'openai';
