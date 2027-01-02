@@ -5,7 +5,7 @@
 
 const { t } = require('../i18n');
 const { PROMPTS } = require('./situation');
-const { ANSWERS, EXERCISES, FORMAT, LEAST, bandOf, commonFacts, exercisesOf, reviewedOf, shouldHaveBeen, tableOf } = require('./tally');
+const { ANSWERS, EXERCISES, FORMAT, LEAST, bandOf, commonFacts, exercisesOf, modeOf, reviewedOf, shouldHaveBeen, tableOf } = require('./tally');
 
 const isOurs = model => /^contexa-/.test(model || '');
 
@@ -32,13 +32,14 @@ function wrongOnes(reviews, decisions) {
 }
 
 // `decisions`: the kept ones of one version. Those from before the trial, kept because a person judged them, are no even sample and are
-// left out of the table. Null when fewer than LEAST people are in it.
-function reportOf({ engine, prompt, days, total, share, decisions, reviews, exercises, wrong }) {
+// left out of the table. `found`: the counts of the period (records.progress). Null when fewer than LEAST people are in it.
+function reportOf({ engine, prompt, edition, found, round, share, decisions, reviews, exercises, wrong }) {
   const { people, ...table } = tableOf(decisions.filter(decision => decision.inTrial), share);
   if (people < LEAST) return null;
   const model = whoseModel([...decisions, ...exercises]);
   return {
-    format: FORMAT, engine, prompt, model, days, decisions: total, people: bandOf(people), share, table,
+    format: FORMAT, engine, prompt, model, edition: model === 'other' ? null : edition, mode: modeOf(found), round,
+    days: found.days, decisions: found.decisions, people: bandOf(people), share, table,
     wrong: wrong.map(({ answer, ours, should, situation }) => ({ answer: ours ? answer : null, should, situation })),
     reviewed: reviewedOf(reviews), exercises: exercisesOf(exercises, model === 'contexa'),
   };
@@ -71,8 +72,8 @@ h1 { font-size: 28px; line-height: 1.3; margin: 0 0 8px; } h2 { font-size: 20px;
 table { border-collapse: collapse; width: 100%; margin: 14px 0 10px; } th, td { border-bottom: 1px solid var(--line); padding: 10px 8px; text-align: left; font-weight: 400; }
 thead th { border-bottom-width: 2px; color: var(--soft); } .n { text-align: right; font-variant-numeric: tabular-nums; }`;
 
-// `answers`: how many decisions of these weeks ended in each answer.
-function page({ lang, project, days, answers, reviews, exercises }) {
+// `answers`: how many decisions of these weeks ended in each answer. `mode`: whether they were applied (tally.modeOf).
+function page({ lang, project, days, mode, answers, reviews, exercises }) {
   const names = ANSWERS.filter(answer => answers[answer] || exercises.some(item => item.answer === answer));
   const reviewed = reviewedOf(reviews);
   const kinds = Object.entries(EXERCISES).filter(([, kind]) => exercises.some(item => item.kind === kind));
@@ -82,7 +83,7 @@ function page({ lang, project, days, answers, reviews, exercises }) {
 <title>${escaped(t('poc.page.title'))}</title><style>${STYLE}
 </style></head><body>
 <h1>${escaped(t('poc.page.title'))}</h1>
-<p class="soft">${escaped(t('poc.page.about', project, days, total))}</p>
+<p class="soft">${escaped(t(mode === 'shadow' ? 'poc.page.about' : 'poc.page.about.enforce', project, days, total))}</p>
 <h2>${escaped(t('poc.page.answers'))}</h2>
 ${tableHtml([t('poc.page.answer'), t('poc.page.count')], names.map(answer => [t(`poc.answer.${answer}`), answers[answer] || 0]))}
 <p class="soft">${escaped(t('poc.page.answersNote'))}</p>

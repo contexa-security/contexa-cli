@@ -4,8 +4,8 @@
 //
 //   install   put an edition in place and set everything up with it. The rest (the model server, the database, the
 //             embedding model, the build file and the settings of the project) is what `contexa init` does, through init.
-//             With --offline everything comes from a bundle, with --subscription the edition is the one a file names.
-//   verify    are the files the installed ones, does the server run them, does the project use that server, does it answer
+//             With --offline everything comes from a bundle, with --edition enterprise it is the edition given on request.
+//   verify    are the files the installed ones, does the server run them, does the project use that server, does each model answer
 //   status    which edition, which server, which Zero Trust mode; changes nothing
 //   rollback  put the previous edition back in use
 //   bundle    write everything install downloads into a folder, for a computer without the internet
@@ -19,7 +19,7 @@ const inquirer = require('inquirer');
 const ora = require('ora');
 const path = require('path');
 const releaseManifest = require('../../release-manifest.json');
-const { setCommand, t } = require('../core/i18n');
+const { getLocale, setCommand, t } = require('../core/i18n');
 const { detectSpringProject } = require('../core/detector');
 const { catalog, evaluateDedicatedEligibility, modelServerGaps, probeHardware } = require('../core/hardware-probe');
 const huggingFace = require('../core/hugging-face');
@@ -28,7 +28,7 @@ const { AGENTS_SUFFIX, DEDICATED_MODEL } = require('../core/injector/config');
 const { INSTALL_MODES, loadManifest } = require('../core/manifest');
 const local = require('../core/local-infra');
 const { bundleSource, checkBundle, createBundle, openBundle } = require('../core/model-bundle');
-const { modelToInstall } = require('../core/model-install');
+const { modelToInstall, olderThan } = require('../core/model-install');
 const store = require('../core/model-store');
 const { configValue, modelSettingProblems, projectSettings } = require('../core/project-settings');
 const { findInstallRoot, print } = require('./doctor');
@@ -54,19 +54,31 @@ async function shown(key, work, doneText) {
 
 const inGb = bytes => (bytes / 1024 ** 3).toFixed(1);
 
+// An edition as a person knows it: its name when Contexa released it, and what tells it apart from every other.
+function nameOf(edition) {
+  const known = store.releasedAs(edition);
+  return known ? `${t(`models.edition.${known.edition}`)} ${known.version} (${edition.slice(0, 12)})` : t('models.edition.other', edition);
+}
+
+// Whether it is one of those that are given on request.
+function isOnRequest(edition) {
+  const known = store.releasedAs(edition);
+  return Boolean(known) && known.edition !== 'community';
+}
+
+const reasonOf = taken => taken[getLocale()] || taken.en;
+
+// An edition Contexa took back is not put in use, whether it comes from the internet, from a bundle or is the one before.
+function refuseWithdrawn(edition) {
+  const taken = store.withdrawn(edition);
+  if (taken) throw store.modelError('MODEL_WITHDRAWN', 'models.error.withdrawn', nameOf(edition), reasonOf(taken));
+}
+
 // The Java libraries contexa adds to a project's build; none of them is in a bundle.
 const { starter, dependencyVersions } = releaseManifest;
 const JAVA_LIBRARIES = [
   `${starter.groupId}:${starter.artifactId}:${starter.version}`, `org.springframework.ai:spring-ai-bom:${dependencyVersions.springAiBom}`,
 ].join(', ');
-
-// Whether the first of two released versions is the older one.
-function olderThan(version, other) {
-  const numbers = value => String(value).split('.').map(part => parseInt(part, 10) || 0);
-  const [left, right] = [numbers(version), numbers(other)];
-  const at = [0, 1, 2].find(index => (left[index] || 0) !== (right[index] || 0));
-  return at !== undefined && (left[at] || 0) < (right[at] || 0);
-}
 
 // --- install ----------------------------------------------------------------------------------
 
@@ -98,11 +110,13 @@ async function ollamaFile(opts, release, hardware, tierSpec) {
   const card = hardware.nvidiaGpu && hardware.nvidiaVramGb >= catalog.requirements.minGpu8gVramGb;
   if (given && card) throw store.modelError('MODEL_FILE_FOR_ANOTHER_COMPUTER', 'models.error.fileForMac');
   if (card || !tierSpec || tierSpec.engine !== 'ollama' || opts.offline) return false;
-  return given || Boolean(opts.subscription) || (!opts.adapter && Object.keys(release.gguf || {}).length > 0);
+  return given || (!opts.adapter && Object.keys(release.gguf || {}).length > 0);
 }
 
-async function runInstall(opts, release = catalog.adapter.release) {
-  setCommand('contexa model install');
+async function runInstall(opts, published = catalog.adapter.release) {
+  const onRequest = opts.edition && opts.edition !== 'community' ? opts.edition : null;
+  setCommand(onRequest ? `contexa model install --edition ${onRequest}` : 'contexa model install');
+  const release = onRequest ? catalog.adapter.onRequest[onRequest] : published;
   const dir = path.resolve(opts.dir || process.cwd());
   const server = (await local.loadState()).vllm || null;
   const hardware = probeHardware({ targetDir: dir });
@@ -125,12 +139,14 @@ async function runInstall(opts, release = catalog.adapter.release) {
   }
   const source = bundle ? await bundleSource(bundle)
     : opts.adapter ? await store.folderSource(opts.adapter)
-      : opts.subscription ? await store.subscriptionSource(opts.subscription, tierSpec.form) : store.releaseSource(release, tierSpec.form);
+      : onRequest ? store.requestedSource(onRequest, tierSpec.form) : store.releaseSource(release, tierSpec.form);
   if (!source) throw store.modelError('MODEL_NOT_PUBLISHED', 'models.error.notPublished');
+  refuseWithdrawn(source.edition);
   if (source.minimumContexa && olderThan(starter.version, source.minimumContexa)) {
     throw store.modelError('MODEL_NEEDS_NEWER_CONTEXA', 'models.error.needsContexa', source.minimumContexa, starter.version);
   }
 
+  if (isOnRequest(source.edition)) console.log(`\n  ${t('models.request.terms', nameOf(source.edition), store.pageOf(source.origin))}`);
   const model = await modelToInstall(source, bundle);
   let done;
   try {
@@ -144,7 +160,7 @@ async function runInstall(opts, release = catalog.adapter.release) {
     throw error;
   }
   if (!done) return;
-  console.log(chalk.green(`  ${t('models.install.done', source.edition)}`));
+  console.log(chalk.green(`  ${t('models.install.done', nameOf(source.edition))}`));
   // A settings file the user edited is kept by init, with the lines to change listed; the project does not use the model yet.
   const problem = await projectProblem(done.project.projectDir, await local.loadState(), model);
   if (problem) {
@@ -228,11 +244,11 @@ function parseJson(text) {
 }
 
 // One small fixed request with an answer format, as the engine sends its own: does a JSON answer come back, and how fast.
-async function askOnce(url) {
+async function askOnce(url, model) {
   const started = Date.now();
   try {
     const response = await postJson(`${url}/v1/chat/completions`, {
-      model: DEDICATED_MODEL,
+      model,
       temperature: 0,
       seed: 1,
       max_tokens: 64,
@@ -276,8 +292,10 @@ async function runVerify(opts) {
       add('fail', 'models.label.files', t('models.files.changed', changed.join(', ')),
         t(previous ? 'models.fix.filesOrRollback' : 'models.fix.files'));
     } else {
-      add('ok', 'models.label.files', t('models.files.ok', Object.keys(record.files).length, current));
+      add('ok', 'models.label.files', t('models.files.ok', Object.keys(record.files).length, nameOf(current)));
     }
+    const taken = store.withdrawn(current);
+    if (taken) add('fail', 'models.label.release', t('models.release.withdrawn', reasonOf(taken)), t('models.fix.withdrawn'));
   }
 
   const serving = await serverCheck(state, current, record);
@@ -291,9 +309,15 @@ async function runVerify(opts) {
   if (!serving.ok) {
     add('warn', 'models.label.request', t('models.request.notSent'));
   } else {
-    const answer = await askOnce(addressOf(state, record));
-    if (answer.problem) add('fail', 'models.label.request', answer.problem, t('models.fix.server'));
-    else add('ok', 'models.label.request', t('models.request.ok', answer.seconds));
+    // Each of the two adapters can be the one that does not answer.
+    const asked = record && record.agents
+      ? [['models.label.requestPeople', DEDICATED_MODEL], ['models.label.requestAgents', `${DEDICATED_MODEL}${AGENTS_SUFFIX}`]]
+      : [['models.label.request', DEDICATED_MODEL]];
+    for (const [label, model] of asked) {
+      const answer = await askOnce(addressOf(state, record), model);
+      if (answer.problem) add('fail', label, answer.problem, t('models.fix.server'));
+      else add('ok', label, t('models.request.ok', answer.seconds));
+    }
   }
   print(results);
   console.log(chalk.gray(`\n  ${t('models.verify.note')}\n`));
@@ -316,8 +340,10 @@ async function zeroTrustMode(dir) {
 async function describeEdition(edition) {
   if (!edition) return t('models.status.none');
   const record = await store.readEdition(edition);
-  if (!record) return `${edition} (${t('models.status.gone')})`;
-  return `${edition} (${t('models.status.edition', record.origin.path || record.origin.repository, record.installedAt.slice(0, 10))})`;
+  // The label before it says already that it is an edition.
+  const name = store.releasedAs(edition) ? nameOf(edition) : edition;
+  if (!record) return `${name}: ${t('models.status.gone')}`;
+  return `${name}: ${t('models.status.edition', record.origin.path || record.origin.repository, record.installedAt.slice(0, 10))}`;
 }
 
 async function runStatus(opts) {
@@ -330,6 +356,9 @@ async function runStatus(opts) {
   ].map(([key, text]) => [t(key), text]);
   console.log(chalk.cyan(`\n  ${t('models.status.title')}\n`));
   for (const [label, text] of rows) console.log(`  ${chalk.white(`${label}:`)} ${text}`);
+  for (const edition of [current, previous].filter(store.withdrawn)) {
+    console.log(chalk.yellow(`  ! ${nameOf(edition)}: ${t('models.release.withdrawn', reasonOf(store.withdrawn(edition)))}`));
+  }
   console.log(chalk.gray(`\n  ${t('models.status.note')}\n`));
 }
 
@@ -340,6 +369,7 @@ async function runRollback() {
   const state = await store.modelState();
   const record = await store.readEdition(state.previous);
   if (!record) throw store.modelError('MODEL_NO_PREVIOUS', 'models.error.noPrevious');
+  refuseWithdrawn(state.previous);
   const changed = await store.changedFiles(record);
   if (changed.length) throw store.modelError('MODEL_FILES_CHANGED', 'models.error.previousChanged', state.previous, changed.join(', '));
   if (record.form === store.GGUF) return switchFile(state, record);
@@ -364,7 +394,7 @@ async function runRollback() {
 }
 
 function rolledBack(state) {
-  console.log(chalk.green(`\n  ${t('models.rollback.done', state.previous, state.current)}`));
+  console.log(chalk.green(`\n  ${t('models.rollback.done', nameOf(state.previous), nameOf(state.current))}`));
   console.log(chalk.white(`  ${t('models.install.next')}\n`));
 }
 
@@ -409,13 +439,24 @@ async function runBundle(opts) {
   const made = await shown('models.step.bundleMaking', spinner => createBundle({ out, record, state, spinner }),
     result => t('models.step.bundleMade', result.files, inGb(result.bytes)));
   const line = text => console.log(`  ${text}`);
-  console.log(chalk.green(`\n  ${t('models.bundle.done', record.edition, out)}`));
+  console.log(chalk.green(`\n  ${t('models.bundle.done', nameOf(record.edition), out)}`));
+  if (isOnRequest(record.edition)) line(chalk.yellow(t('models.bundle.onRequest')));
   line(t('models.bundle.checksum', made.sha256));
   console.log(chalk.white(`\n  ${t('models.bundle.next')}`));
   line(`  1. ${t('models.bundle.next.copy')}`);
   line(`  2. ${t('models.bundle.next.install')}`);
   console.log(chalk.cyan('       contexa model install --offline <folder>'));
   console.log(chalk.gray(`\n  ${t('models.bundle.java', JAVA_LIBRARIES)}\n`));
+}
+
+// A model that is given on request is for the organization that asked for it. It is known by its weights, so neither a copied folder nor
+// another name hides it, and it is refused for a private repository as well: who reads that one is not known here.
+function refuseOnRequest(upload, edition) {
+  const weights = store.weightsOnRequest();
+  const known = upload.filter(file => weights.has(file.sha256)).map(file => file.path);
+  if (known.length || isOnRequest(edition)) {
+    throw store.modelError('MODEL_PUBLISH_ON_REQUEST', 'models.error.publishOnRequest', known.join(', ') || nameOf(edition));
+  }
 }
 
 // Python's own formats run code when they are read, so nothing of them is put before others.
@@ -475,6 +516,7 @@ async function publication(opts) {
     file.bytes = (await fs.stat(file.file)).size;
     file.sha256 = await store.sha256File(file.file);
   }
+  refuseOnRequest(upload, edition);
   return { edition, token, upload, names, merged4bit: merged ? merged.files : null };
 }
 
@@ -552,7 +594,7 @@ module.exports = function registerModelCommand(program) {
     .option('--dir <path>', t('init.option.dir'))
     .option('--adapter <folder>', t('models.option.adapter'))
     .addOption(new Option('--offline <folder>', t('models.option.offline')).conflicts('adapter'))
-    .addOption(new Option('--subscription <file>', t('models.option.subscription')).conflicts(['adapter', 'offline']))
+    .addOption(new Option('--edition <name>', t('models.option.edition')).choices(['community', ...Object.keys(catalog.adapter.onRequest)]).conflicts(['adapter', 'offline']))
     .option('--yes', t('init.option.yes'))
     .action(opts => runInstall(opts));
   model
@@ -588,4 +630,4 @@ module.exports = function registerModelCommand(program) {
     .option('--yes', t('models.option.publishYes'))
     .action(opts => runPublish(opts));
 };
-module.exports.runInstall = runInstall;
+Object.assign(module.exports, { addressOf, runInstall });

@@ -55,23 +55,25 @@ function ask({ args, password }, sql) {
   return answer.stdout.toString('utf8').split('\n').filter(line => line.trim()).map(line => JSON.parse(line));
 }
 
-// The clock of the records: the time of the newest decision. What comes after it is what comes after now, whatever the time zones
-// of the application, the database and this computer are.
-const NEWEST = "SELECT to_json(COALESCE(to_char(MAX(created_at), 'YYYY-MM-DD HH24:MI:SS.US'), '1970-01-01 00:00:00'))";
-const newest = db => ask(db, `${NEWEST} FROM ctxa_ai_security_decision_observation`)[0];
+// The clock of the records: the time of the newest decision or judgment. What comes after it is what comes after now, whatever the
+// time zones of the application, the database and this computer are.
+const newest = db => ask(db, `SELECT to_json(COALESCE(to_char(GREATEST((SELECT MAX(created_at) FROM ctxa_ai_security_decision_observation),
+  (SELECT MAX(occurred_at) FROM ctxa_zt_decision_outcome WHERE outcome_kind IN ${JUDGED})), 'YYYY-MM-DD HH24:MI:SS.US'), '1970-01-01 00:00:00'))`)[0];
 
-const since = mark => {
+const moment = mark => {
   if (!/^\d{4}-\d\d-\d\d \d\d:\d\d:\d\d(?:\.\d+)?$/.test(mark)) throw new Error(`not a time of the records: ${mark}`);
-  return `o.created_at > ${quoted(mark)}::timestamp`;
+  return `${quoted(mark)}::timestamp`;
 };
+// Whether a time lies in a period: { from, until }, both by the clock of the records. `until` is there once the file of the period was
+// made: what comes later belongs to the next one, so no decision and no judgment is ever handed over twice.
+const within = (column, { from, until }) => `${column} > ${moment(from)}${until ? ` AND ${column} <= ${moment(until)}` : ''}`;
+const during = period => within('o.created_at', period);
 const listed = accounts => `(${accounts.map(quoted).join(', ')})`;
 // Without the decisions on the test accounts (`accounts`).
 const notOf = accounts => (accounts.length ? `COALESCE(o.user_id, '') NOT IN ${listed(accounts)}` : 'TRUE');
-// Judged after the start; a decision of the days before counts as well, because the console offers those first.
-const judgedSince = mark => {
-  since(mark);
-  return `EXISTS (SELECT 1 FROM ctxa_zt_decision_outcome x WHERE x.observation_id = o.observation_id AND x.outcome_kind IN ${JUDGED} AND x.occurred_at > ${quoted(mark)}::timestamp)`;
-};
+// Judged in the period; a decision of the days before counts as well, because the console offers those first.
+const judgedDuring = period =>
+  `EXISTS (SELECT 1 FROM ctxa_zt_decision_outcome x WHERE x.observation_id = o.observation_id AND x.outcome_kind IN ${JUDGED} AND ${within('x.occurred_at', period)})`;
 
 // What there is before the start: the mode an administrator saved (null when the files decide), how much is decided in a day, how
 // many people there were in the last 30 days, and of the latest sealed decisions the versions of the prompt and whether they name the
@@ -95,18 +97,22 @@ function overview(db) {
 const knownAccounts = (db, accounts) => ask(db, `SELECT to_json(o.user_id) FROM ctxa_ai_security_decision_observation o
   WHERE o.user_id IN ${listed(accounts)} GROUP BY o.user_id`);
 
-// How far the trial is. A day counts from the first record after the start to the newest one.
-function progress(db, mark, accounts) {
+// How far the period is. A day counts from its first record to its newest one. `shadow`, `enforce`: how many decisions were only
+// recorded and how many were applied, as the engine noted it with each of them.
+function progress(db, period, accounts) {
+  const inPeriod = `FILTER (WHERE ${during(period)})`;
+  const counted = which => `COUNT(*) FILTER (WHERE ${during(period)} AND ${which})`;
   return ask(db, `SELECT json_build_object(
-    'days', COALESCE(FLOOR(EXTRACT(EPOCH FROM MAX(o.created_at) FILTER (WHERE ${since(mark)}) - MIN(o.created_at) FILTER (WHERE ${since(mark)})) / 86400), 0),
-    'decisions', COUNT(*) FILTER (WHERE ${since(mark)}), 'reviewed', COUNT(*) FILTER (WHERE ${judgedSince(mark)}),
+    'days', COALESCE(FLOOR(EXTRACT(EPOCH FROM MAX(o.created_at) ${inPeriod} - MIN(o.created_at) ${inPeriod}) / 86400), 0),
+    'decisions', COUNT(*) ${inPeriod}, 'reviewed', COUNT(*) FILTER (WHERE ${judgedDuring(period)}),
+    'shadow', ${counted("o.enforcement_result LIKE 'SHADOW%'")}, 'enforce', ${counted("o.enforcement_result IN ('APPLIED', 'KEPT_STRICTER')")},
     'waiting', COUNT(*) FILTER (WHERE EXISTS (SELECT 1 FROM ctxa_zt_review_queue q WHERE q.observation_id = o.observation_id AND q.review_status = 'PENDING')))
     FROM ctxa_ai_security_decision_observation o WHERE ${DECIDED} AND ${notOf(accounts)}`)[0];
 }
 
 // How many decisions ended in each answer.
-const answersSince = (db, mark, accounts) => Object.fromEntries(ask(db, `SELECT json_build_array(o.final_action, COUNT(*))
-  FROM ctxa_ai_security_decision_observation o WHERE ${DECIDED} AND ${since(mark)} AND ${notOf(accounts)} GROUP BY o.final_action`));
+const answersDuring = (db, period, accounts) => Object.fromEntries(ask(db, `SELECT json_build_array(o.final_action, COUNT(*))
+  FROM ctxa_ai_security_decision_observation o WHERE ${DECIDED} AND ${during(period)} AND ${notOf(accounts)} GROUP BY o.final_action`));
 
 // The latest decisions on the test accounts and on the agents that act for them, the newest first. Shown on this computer only.
 // `lifted`: an administrator ended what the decision stands for, so the account is decided on again.
@@ -116,25 +122,25 @@ const decisionsOf = (db, accounts, limit = 200) => ask(db, `SELECT json_build_ob
     WHERE x.observation_id = o.observation_id AND x.outcome_kind IN ('ADMIN_RELEASED', 'OBSERVED_AGAIN', 'EVALUATED_INVALID')))
   FROM ctxa_ai_security_decision_observation o WHERE ${DECIDED} AND o.user_id IN ${listed(accounts)} ORDER BY o.created_at DESC LIMIT ${Number(limit)}`);
 
-// The last judgment of each decision a person judged after the start.
-const reviewsSince = (db, mark, accounts) => ask(db, `SELECT json_build_object('id', last.observation_id, 'right', last.outcome_kind = 'EVALUATED_VALID',
+// The last judgment of each decision a person judged in the period.
+const reviewsDuring = (db, period, accounts) => ask(db, `SELECT json_build_object('id', last.observation_id, 'right', last.outcome_kind = 'EVALUATED_VALID',
   'reason', last.evaluation_reason, 'answer', o.final_action)
   FROM (SELECT DISTINCT ON (observation_id) observation_id, outcome_kind, evaluation_reason FROM ctxa_zt_decision_outcome
-    WHERE outcome_kind IN ${JUDGED} ORDER BY observation_id, occurred_at DESC, created_at DESC, outcome_id DESC) last
-  JOIN ctxa_ai_security_decision_observation o ON o.observation_id = last.observation_id WHERE ${DECIDED} AND ${judgedSince(mark)} AND ${notOf(accounts)}`);
+    WHERE outcome_kind IN ${JUDGED} AND ${within('occurred_at', period)} ORDER BY observation_id, occurred_at DESC, created_at DESC, outcome_id DESC) last
+  JOIN ctxa_ai_security_decision_observation o ON o.observation_id = last.observation_id WHERE ${DECIDED} AND ${notOf(accounts)}`);
 
-// Every sealed decision after `mark`, and the earlier ones that were judged after it (`inTrial` is false), a page at a time, with its
+// Every sealed decision of the period, and the earlier ones that were judged in it (`inTrial` is false), a page at a time, with its
 // circumstances in place of its text. `words` are all words of the texts and the names beside them, for the last look at the report;
 // they stay in the memory of this process.
-function sealedSince(db, mark, accounts, onPage = () => {}) {
+function sealedDuring(db, period, accounts, onPage = () => {}) {
   const decisions = [];
   const words = new Set();
   for (let after = 0; ;) {
     const page = ask(db, `SELECT json_build_object('key', p.id, 'id', o.observation_id, 'user', o.user_id, 'tenant', o.tenant_id, 'session', o.session_id,
-      'requestId', p.correlation_id, 'model', o.model_id, 'answer', o.final_action, 'text', p.raw_user_prompt, 'inTrial', ${since(mark)},
+      'requestId', p.correlation_id, 'model', o.model_id, 'answer', o.final_action, 'text', p.raw_user_prompt, 'inTrial', ${during(period)},
       'prompt', NULLIF(p.prompt_execution_metadata_json, '')::json->>'promptBundleVersion')
       FROM ctxa_sealed_evidence_package p JOIN ctxa_ai_security_decision_observation o ON o.idempotency_key = p.idempotency_key
-      WHERE p.id > ${after} AND p.seal_state = 'SEALED' AND p.raw_user_prompt IS NOT NULL AND ${DECIDED} AND (${since(mark)} OR ${judgedSince(mark)})
+      WHERE p.id > ${after} AND p.seal_state = 'SEALED' AND p.raw_user_prompt IS NOT NULL AND ${DECIDED} AND (${during(period)} OR ${judgedDuring(period)})
         AND ${notOf(accounts)}
       ORDER BY p.id LIMIT ${PAGE}`);
     for (const row of page) {
@@ -151,5 +157,5 @@ function sealedSince(db, mark, accounts, onPage = () => {}) {
 }
 
 module.exports = {
-  answersSince, connection, decisionsOf, knownAccounts, newest, overview, progress, recordsError, reviewsSince, sealedSince,
+  answersDuring, connection, decisionsOf, knownAccounts, newest, overview, progress, recordsError, reviewsDuring, sealedDuring,
 };

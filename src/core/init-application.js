@@ -73,7 +73,7 @@ const {
   catalog, evaluateDedicatedEligibility, graphicsForDecisions, graphicsSummary, probeHardware,
 } = require('./hardware-probe');
 const local = require('./local-infra');
-const { modelToInstall } = require('./model-install');
+const { modelToInstall, refuseOlderContexa } = require('./model-install');
 const { GGUF, activeModel, releaseSource } = require('./model-store');
 const { pullOllamaModelWithProgress } = require('./ollama');
 const { checkDependencies } = require('./build-tool');
@@ -946,6 +946,7 @@ async function setUp(opts, run) {
     dedicatedContext.model = await modelToInstall(releaseSource(catalog.adapter.release, dedicatedContext.eligibility.tierSpec.form));
     run.model = dedicatedContext.model;
   }
+  if (isDedicatedProvider(provider) && dedicatedContext.model && !dedicatedContext.remoteLlmUrl) refuseOlderContexa(dedicatedContext.model, project);
   let resolved = await resolveLocalServices(opts, provider, interactive, previousProvider, dedicatedContext);
   if (resolved.switchProvider) {
     provider = resolved.switchProvider;

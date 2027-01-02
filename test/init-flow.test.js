@@ -675,6 +675,20 @@ test('an application with its own database: contexa-owned-application is false',
   assert.equal(readConfig(project).contexa.datasource.isolation['contexa-owned-application'], false);
 });
 
+test('an address of Contexa\'s database in the application\'s own settings: kept, and the end names no other one as in use', async t => {
+  const sandbox = await sandboxFor(t, 'ctxa-flow-owndb-');
+  const project = await createGradleProject(sandbox.root, 'own-address', {
+    yml: 'contexa:\n  datasource:\n    url: jdbc:postgresql://db.internal:5432/contexa\n    username: app\n    password: ${CONTEXA_DB_PASSWORD}\n',
+  });
+  for (const time of ['first', 'again']) {
+    const result = await init(project, sandbox);
+    assert.equal(result.code, 0, result.output);
+    assert.equal(readConfig(project).contexa.datasource.url, undefined, time);
+    assert.match(result.stdout, /Database\s+the one named in the settings of your application \(contexa\.datasource\.url\)\. They go first, so contexa_own_address(?:_[0-9a-f]{6})? is not used/, time);
+    assert.doesNotMatch(result.stdout, /jdbc:postgresql:\/\/127\.0\.0\.1/, time);
+  }
+});
+
 test('--db-url uses that PostgreSQL: no local database, password from CONTEXA_DB_PASSWORD, not registered', async t => {
   const sandbox = await sandboxFor(t, 'ctxa-flow-dburl-');
   const project = await createGradleProject(sandbox.root, 'external-db');

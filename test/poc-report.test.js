@@ -8,7 +8,7 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 
 const { FACTS, factsOf, situationOf, unlisted } = require('../src/core/poc/situation');
-const { commonFacts, faults, inShare, ownWordsIn, shouldHaveBeen, tableOf, wordsIn } = require('../src/core/poc/tally');
+const { commonFacts, faults, inShare, modeOf, ownWordsIn, shouldHaveBeen, tableOf, wordsIn } = require('../src/core/poc/tally');
 const { ofOneVersion, page, render, reportOf, wrongOnes } = require('../src/core/poc/report');
 const { PROMPT, decisionsOf, sealedText } = require('./poc-fixtures');
 
@@ -18,7 +18,7 @@ function goodReport(more = {}) {
   const decisions = [...decisionsOf(PEOPLE), ...decisionsOf(PEOPLE, { zone: 'EXTERNAL', assigned: false }, { answer: 'CHALLENGE' }), ...decisionsOf(['a.jones'], { action: 'EXPORT' })];
   const reviews = [{ id: decisions[4].id, right: false, reason: 'OVERREACTION', answer: 'CHALLENGE' }, { id: decisions[0].id, right: true, reason: null, answer: 'ALLOW' }];
   const report = reportOf({
-    engine: '0.5.0', prompt: PROMPT, days: 15, total: 900, share: 100, decisions, reviews,
+    engine: '0.6.0', prompt: PROMPT, edition: 'community 1.1.0', found: { days: 15, decisions: 900, shadow: 900, enforce: 0 }, round: 1, share: 100, decisions, reviews,
     exercises: [{ kind: 'not their work', answer: 'BLOCK', model: 'contexa-l1' }], wrong: wrongOnes(reviews, decisions).lines, ...more,
   });
   return { report, decisions, reviews };
@@ -32,8 +32,8 @@ test('a decision is told in listed words, whatever its text says', () => {
   assert.equal(situation.size, 'up to ten times');
   assert.deepEqual(situation.approval, ['outside its time']);
   assert.deepEqual(unlisted(situation), []);
-  const strange = situationOf('[R1] Network: MARS\n[R2] Device: toaster\n[R3] Action: FLY to kim@example.com');
-  assert.deepEqual([strange.zone, strange.device, strange.action], ['other', 'other', 'other']);
+  const strange = situationOf('[R1] Network: 203.0.113.7 (zone MARS)\n[R2] Device: toaster\n[R3] Action: FLY to kim@example.com\n[R4] ResourceClass: PINK');
+  assert.deepEqual([strange.zone, strange.device, strange.action, strange.class], ['other', 'other', 'other', 'other']);
   assert.deepEqual(unlisted(strange), []);
 });
 
@@ -42,6 +42,26 @@ test('an application that connected none of its records is told from one without
   assert.deepEqual(read('approvals not looked up; tickets not looked up; assignment not looked up'), ['none', 'not looked up']);
   assert.deepEqual(read('approvals, tickets and assignment not looked up: no company rule asks for them for this request'), ['connected', 'not looked up']);
   assert.deepEqual(read('approvals looked up, none found; tickets not looked up'), ['connected', 'none']);
+});
+
+test('what the engine was not told is told from what is not known here', () => {
+  const read = (...lines) => situationOf(lines.map((line, index) => `[R${index + 1}] ${line}`).join('\n'));
+  const untold = read('Network: 203.0.113.7 (203.0.113.0/24)', 'Action: READ of a document');
+  assert.deepEqual([untold.zone, untold.class, untold.rule], ['not stated', 'not stated', 'not known']);
+  assert.equal(read('Network: 203.0.113.7 (203.0.113.0/24, zone OFFICE, Seoul)', 'NetworkZone: CORPORATE - a company network (host)').zone, 'company');
+  assert.equal(read('Network: 203.0.113.7 (203.0.113.0/24, ASN CORPORATE EXTERNAL TRAVEL)').zone, 'not stated', 'the name of a provider is no zone');
+  assert.equal(read('Network: 203.0.113.7 (zone TRAVEL)').zone, 'trip');
+  assert.equal(read('ResourceClass: PUBLIC (sensitivity LOW)').class, 'PUBLIC');
+  assert.deepEqual(unlisted(untold), []);
+});
+
+test('a request no rule of the company is about is told as one, of a person and of an agent', () => {
+  const rule = line => situationOf(`[F1] Policy: ${line}`).rule;
+  assert.equal(rule("no approval or ticket is required for this request; none of the company's 6 rules is about READ of PROJECT_LIST"), 'none asks');
+  assert.equal(rule("none of the company's 1,200 rules is about READ of PROJECT_LIST"), 'none asks');
+  assert.equal(rule("the company's one rule is not about READ of WHAT requires care"), 'none asks');
+  assert.equal(rule('EXPORT_APPROVAL requires a covering approval (exceptions: assigned target up to 500 items)'), 'asks for a record');
+  assert.equal(rule('something else'), 'not known');
 });
 
 test('a requester who writes lines like the engine\'s changes nothing', () => {
@@ -124,6 +144,15 @@ test('anything else in a report is found, wherever it stands', () => {
     report => { report.wrong[0].note = 'she called me'; },
     report => { report.wrong[0].situation.push('a.jones'); },
     report => { report.wrong[0].situation = report.wrong[0].situation.slice(0, 2); },
+    report => { report.edition = 'GB-500'; },
+    report => { report.edition = 'community 1.1.0 of a.jones'; },
+    report => { report.edition = null; },
+    report => { report.mode = 'a.jones'; },
+    report => { report.round = 0; },
+    report => { report.round = '203.0.113.7'; },
+    report => { delete report.edition; },
+    report => { report.format = 'contexa-poc-report/1'; },
+    report => { report.format = 'contexa-poc-report/3'; },
     report => { report.exercises['opened GB-500'] = { ALLOW: 1, CHALLENGE: 0, BLOCK: 0, ESCALATE: 0 }; },
   ];
   for (const [index, spoil] of change.entries()) {
@@ -143,12 +172,27 @@ test('what another company\'s model answered is left out', () => {
   const { report } = goodReport({
     decisions, reviews, wrong: wrongOnes(reviews, decisions).lines, exercises: [{ kind: 'not their work', answer: 'ALLOW', model: 'claude-haiku-5-5' }],
   });
-  assert.equal(report.model, 'other');
+  assert.deepEqual([report.model, report.edition], ['other', null]);
   assert.equal(report.wrong[0].answer, null);
   assert.deepEqual(report.exercises, { 'not their work': { done: 1 } });
   assert.deepEqual(faults(report), []);
   report.wrong[0].answer = 'BLOCK';
   assert.deepEqual(faults(report), ['wrong']);
+});
+
+test('a file of the first version of the command is still taken, in its own form only', () => {
+  const { edition, mode, round, ...rest } = goodReport().report;
+  const former = { ...rest, format: 'contexa-poc-report/1' };
+  assert.deepEqual([edition, mode, round], ['community 1.1.0', 'shadow', 1]);
+  assert.deepEqual(faults(former), []);
+  assert.deepEqual(faults({ ...former, edition }), ['report']);
+  assert.deepEqual(faults({ ...rest, format: 'contexa-poc-report/2' }), ['report']);
+  for (const nothing of [null, [], 'text', 7, undefined]) assert.deepEqual(faults(nothing), ['report']);
+});
+
+test('the mode is what the engine noted with the decisions', () => {
+  assert.deepEqual([{ shadow: 9, enforce: 0 }, { shadow: 0, enforce: 9 }, { shadow: 1, enforce: 9 }, { shadow: 0, enforce: 0 }, {}].map(modeOf),
+    ['shadow', 'enforce', 'both', 'not known', 'not known']);
 });
 
 test('fewer than three people give no report, and an unknown version of the prompt is not read', () => {
@@ -160,7 +204,7 @@ test('fewer than three people give no report, and an unknown version of the prom
 
 test('the page of the customer has the exact counts and no markup of the project', () => {
   const html = page({
-    lang: 'en', project: '<img src=x>', days: 15, answers: { ALLOW: 870, CHALLENGE: 30 }, reviews: goodReport().reviews,
+    lang: 'en', project: '<img src=x>', days: 15, mode: 'shadow', answers: { ALLOW: 870, CHALLENGE: 30 }, reviews: goodReport().reviews,
     exercises: [{ kind: 'not their work', answer: 'BLOCK' }],
   });
   assert.ok(html.includes('870') && html.includes('&lt;img src=x&gt;') && !html.includes('<img'));

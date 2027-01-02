@@ -54,6 +54,7 @@ const SHA256 = /^[0-9a-f]{64}$/;
 // The kinds of files a model is made of. None of them can run code when it is read; Python's own format (pickle: .bin, .pt, .pkl and
 // others) can, so a file of any other kind is not taken into an edition and does not reach the model server.
 const PLAIN = /\.(?:safetensors|gguf|json|jinja|txt)$/;
+const WEIGHTS = /\.(?:safetensors|gguf)$/;
 // What the reader of the format accepts at most: https://github.com/huggingface/safetensors#format
 const LARGEST_HEADER = 100 * 1000 * 1000;
 
@@ -78,16 +79,23 @@ const forAgents = files => Boolean(files[`${AGENTS}${CONFIG_FILE}`]);
 
 const isEditionName = value => EDITION.test(value || '');
 
+// `since`: when the edition in use was last changed, by the clock of this computer. A file written before it was noted has the time
+// it was written at.
 async function modelState() {
-  const state = await fs.readJson(path.join(storeDir(), 'active.json')).catch(() => ({}));
+  const file = path.join(storeDir(), 'active.json');
+  const state = await fs.readJson(file).catch(() => ({}));
+  const written = state.since || await fs.stat(file).then(stat => stat.mtime.toISOString(), () => null);
   const edition = value => (isEditionName(value) ? value : null);
-  return { current: edition(state.current), previous: edition(state.previous) };
+  return { current: edition(state.current), previous: edition(state.previous), since: written };
 }
 
-async function setModelState({ current, previous }) {
+async function setModelState({ current, previous, since }) {
   const file = path.join(storeDir(), 'active.json');
   const temporary = `${file}.${process.pid}.tmp`;
-  await fs.outputFile(temporary, JSON.stringify({ current, previous }, null, 2) + '\n');
+  const before = await modelState();
+  // The same edition put in place again is no change of the one in use.
+  const changed = since || (current === before.current && before.since) || new Date().toISOString();
+  await fs.outputFile(temporary, JSON.stringify({ current, previous, since: changed }, null, 2) + '\n');
   await fs.move(temporary, file, { overwrite: true });
 }
 
@@ -164,20 +172,24 @@ async function folderSource(folder) {
   return { edition, form, files, folder: dir, origin: { type: 'folder', path: dir } };
 }
 
+const inFolder = (folder, listed) => Object.fromEntries(Object.entries(listed).map(([name, sha256]) => [`${folder}${name}`, sha256]));
+
+// What an edition of a release is made of in this form: { name: sha256 }.
+function releasedFiles({ files = {}, merged4bit = {}, gguf = {}, agents = {}, base4bit = {} }, form) {
+  const adapters = { ...files, ...inFolder(AGENTS, agents) };
+  return { [ADAPTER]: adapters, [MERGED_4BIT]: merged4bit, [GGUF]: gguf, [ADAPTERS_4BIT]: { ...adapters, ...inFolder(BASE, base4bit) } }[form];
+}
+
 // The published release the catalog names, in the form this computer runs, or null while it names none. A release is a
 // repository, the commit (never a branch or a tag, which can move to other files) and the sha256 of each file; anything less is
 // refused. The adapter lies at the top of the repository, the merged model in a folder of its own, and so do the adapter for the
 // requests of agents and the 4-bit base model of a release that has them (`agents`, `base4bit`).
 function releaseSource(release, wantedForm = ADAPTER) {
-  const { repository, commit, files: adapterFiles = {}, merged4bit = {}, gguf = {}, agents = {}, base4bit = {} } = release || {};
+  const { repository, commit, files: adapterFiles = {}, merged4bit = {}, agents = {}, base4bit = {} } = release || {};
   if (!repository && !commit && Object.keys(adapterFiles).length === 0) return null;
   // Two adapters cannot be merged into one model: a card that runs a merged model gets them with the base model made small.
   const form = wantedForm === MERGED_4BIT && Object.keys(base4bit).length && !Object.keys(merged4bit).length ? ADAPTERS_4BIT : wantedForm;
-  const inFolder = (folder, listed) => Object.fromEntries(Object.entries(listed).map(([name, sha256]) => [`${folder}${name}`, sha256]));
-  const adapters = { ...adapterFiles, ...inFolder(AGENTS, agents) };
-  const files = {
-    [ADAPTER]: adapters, [MERGED_4BIT]: merged4bit, [GGUF]: gguf, [ADAPTERS_4BIT]: { ...adapters, ...inFolder(BASE, base4bit) },
-  }[form];
+  const files = releasedFiles(release, form);
   const names = Object.keys(files);
   const wanted = [...NEEDED[form], ...(form === ADAPTER && Object.keys(agents).length ? within(AGENTS, ADAPTER_FILES) : [])];
   const complete = REPOSITORY.test(repository || '') && /^[0-9a-f]{40}$/.test(commit || '')
@@ -196,17 +208,49 @@ function releaseSource(release, wantedForm = ADAPTER) {
   };
 }
 
-// The edition of a subscription, from the file that came with it: the same description of a release as the catalog has one of, for
-// a repository that only the token of the subscription opens. The file comes on another way than the model, so whoever changes
-// the repository changes nothing here: another commit or other bytes are not what the file names.
-async function subscriptionSource(file, form) {
-  const { release } = await fs.readJson(path.resolve(file)).catch(() => null) || {};
+// --- the editions this version of the command knows ------------------------------------------------
+
+// An edition that is given on request (`onRequest` in the catalog): its page is for everybody and its files for the accounts that
+// were let in. Which repository, which commit and which bytes is written in this program, which is signed, and nowhere a mail or a
+// file from somebody could say otherwise.
+function requestedSource(name, form) {
+  const release = catalog.adapter.onRequest[name];
   const source = releaseSource(release, form);
-  if (!source) throw modelError('MODEL_SUBSCRIPTION_FILE', 'models.error.subscriptionFile', file);
   const token = readToken();
-  if (!token) throw modelError('MODEL_SUBSCRIPTION_TOKEN', 'models.error.subscriptionToken', source.origin.repository);
-  return { ...source, token, origin: { ...source.origin, type: 'subscription' } };
+  if (!token) throw modelError('MODEL_ACCESS_SIGN_IN', 'models.error.accessSignIn', pageOf(release));
+  return { ...source, token, origin: { ...source.origin, type: 'request' } };
 }
+
+const pageOf = ({ repository }) => `https://huggingface.co/${repository}`;
+
+// What the catalog says of a commit Contexa released, with the name of its edition ('community' or 'enterprise'), or null for any
+// other model.
+function releaseOf(commit) {
+  const { release, onRequest, earlier } = catalog.adapter;
+  return [{ edition: 'community', ...release }, ...Object.entries(onRequest).map(([edition, item]) => ({ edition, ...item }))]
+    .find(item => item.commit === commit) || (Object.hasOwn(earlier, commit || '') ? earlier[commit] : null);
+}
+
+function releasedAs(commit) {
+  const known = releaseOf(commit);
+  return known ? { edition: known.edition, version: known.version } : null;
+}
+
+// Whether these files are the ones Contexa released under that name; an edition without such a name claims nothing.
+function isAsReleased({ edition, form, files }) {
+  const release = releaseOf(edition);
+  const listed = all => Object.entries(all).map(([name, sha256]) => `${sha256}  ${name}`).sort().join('\n');
+  return !release || listed(releasedFiles(release, form)) === listed(files);
+}
+
+// Why Contexa took a release back ({ en, ko }), or null.
+const withdrawn = commit => (Object.hasOwn(catalog.adapter.withdrawn, commit || '') ? catalog.adapter.withdrawn[commit] : null);
+
+// The sha256 of the weights that are given on request only, of every version: a copy of them is known by these, wherever it lies
+// and whatever its folder is called.
+const weightsOnRequest = () => new Set([...Object.values(catalog.adapter.onRequest), ...Object.values(catalog.adapter.earlier).filter(release => release.edition !== 'community')]
+  .flatMap(release => ['files', 'agents', 'base4bit', 'merged4bit', 'gguf'].flatMap(part => Object.entries(release[part] || {})))
+  .filter(([name]) => WEIGHTS.test(name)).map(([, sha256]) => sha256));
 
 // Refuses files that are not of the Contexa model, and answers the rank the server makes room for (none for a merged model).
 async function fittingRank(form, dir, names) {
@@ -312,7 +356,7 @@ async function placeEdition(source) {
       const target = path.join(staging, name);
       await fs.ensureDir(path.dirname(target));
       if (source.folder) await fs.copyFile(path.join(source.folder, name), target);
-      else await download(source.urlOf(name), target, source.token);
+      else await download(source.urlOf(name), target, source.token, source.origin.repository);
       const sha256 = await sha256File(target);
       if (sha256 !== expected) throw modelError('MODEL_HASH_MISMATCH', 'models.error.hashMismatch', name, expected, sha256);
       files[name] = { sha256, bytes: (await fs.stat(target)).size };
@@ -349,15 +393,21 @@ module.exports = {
   editionDir,
   folderForm,
   folderSource,
+  isAsReleased,
   isEditionName,
   isPlaced,
   modelError,
   modelState,
+  pageOf,
   placeEdition,
   readEdition,
+  releaseOf,
   releaseSource,
+  releasedAs,
   removeEdition,
+  requestedSource,
   setModelState,
   sha256File,
-  subscriptionSource,
+  weightsOnRequest,
+  withdrawn,
 };

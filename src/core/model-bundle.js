@@ -264,15 +264,14 @@ async function checkBundle(bundle, spinner) {
   if (wrong.length) throw modelError('MODEL_BUNDLE_DAMAGED', 'models.error.bundleDamaged', wrong.join(', '));
 }
 
-// The bundle's edition as a source of model-store, under the edition name it had on the first computer.
+// The bundle's edition as a source of model-store, under the edition name it had on the first computer. The list of a bundle is a
+// file somebody carried here: it can name an edition of Contexa only when the files are those of that edition.
 async function bundleSource(bundle) {
-  const source = await store.folderSource(path.join(bundle.dir, 'adapter'));
-  return {
-    ...source,
-    edition: store.isEditionName(bundle.edition) ? bundle.edition : source.edition,
-    minimumContexa: bundle.minimumContexa || null,
-    origin: { type: 'bundle', path: bundle.dir, ...bundle.origin },
-  };
+  const files = await store.folderSource(path.join(bundle.dir, 'adapter'));
+  const edition = store.isEditionName(bundle.edition) ? bundle.edition : files.edition;
+  const source = { ...files, edition, origin: { type: 'bundle', path: bundle.dir, ...bundle.origin } };
+  if (!store.isAsReleased(source)) throw modelError('MODEL_BUNDLE_NOT_THE_RELEASE', 'models.error.bundleNotTheRelease', edition);
+  return { ...source, minimumContexa: (store.releaseOf(edition) || bundle).minimumContexa || null };
 }
 
 module.exports = { bundleSource, checkBundle, createBundle, openBundle };

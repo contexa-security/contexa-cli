@@ -206,7 +206,24 @@ contexa model verify    # checks the files, the server, this project's settings 
 
 No project yet, or no Contexa in it? `contexa init` is enough: where this computer can run the model, its question about the AI model
 offers it first, and choosing it downloads and installs the published edition in the same run. `contexa model install` does the same
-for a project that is there already, and also takes a newer edition, one of a subscription, or one from a folder or a bundle.
+for a project that is there already, and also takes a newer edition, the one that is given on request, or one from a folder or a bundle.
+
+The model is **generative AI**: a decision and the reason beside it are made by an AI model and can be wrong.
+
+There are two editions:
+
+- **Contexa Community 4B** is for everybody and is what the commands install on their own.
+- **Contexa Enterprise 4B** has one adapter for the requests of people and another for those of AI agents. It is free and given on
+  request to those who tried Contexa on their own application and sent us the result
+  (see [Trying Contexa on your own application](#trying-contexa-on-your-own-application)). When you were let in:
+
+  ```bash
+  hf auth login                                  # the Hugging Face account that was let in; or a token of it in HF_TOKEN
+  contexa model install --edition enterprise
+  ```
+
+  Which repository, which commit and which bytes that is, is written in this program and nowhere else, so no mail can bring
+  another model under this name. `hf` is the [command of Hugging Face](https://huggingface.co/docs/huggingface_hub/guides/cli). The edition stays in your organization: `contexa model publish` does not upload it.
 
 | It needs | |
 |---|---|
@@ -229,6 +246,9 @@ A `safetensors` file has to be one inside as well. The checksum is made of the v
 read-only, reads no other format, and takes no other model while it runs. If a file is changed on this computer later,
 `contexa model verify` names it.
 
+If Contexa finds a serious fault in an edition, it takes the edition back: the next version of `contexa` does not install it any more
+and does not go back to it, and `contexa model verify` and `contexa model status` say why.
+
 `contexa model verify` shows that the model answers and in what form, not how good its decisions are.
 Watch your own application in SHADOW, where decisions are recorded and nobody is stopped, before you
 turn ENFORCE on. `contexa model status` shows which of the two the project's files set.
@@ -236,7 +256,7 @@ turn ENFORCE on. `contexa model status` shows which of the two the project's fil
 | Command | What it does |
 |---|---|
 | `contexa model install --adapter <folder>` | Installs a model you have on this computer: an adapter (`adapter_config.json`, `adapter_model.safetensors`), for a graphics card of 8 GB a merged model in 4 bits, or for a Mac a folder with a GGUF file. An adapter can have a second one beside it in `agents/`, which decides on the requests of AI agents; a graphics card of 8 GB then needs the base model made 4 bits in `base/` as well. The speed on a Mac has not been measured |
-| `contexa model install --subscription <file>` | Installs the edition of a subscription. The file you were given with it names the repository, the commit and the sha256 of every file; the token of the subscription comes from `HF_TOKEN`, goes to Hugging Face only and is not stored |
+| `contexa model install --edition enterprise` | Installs the edition that is given on request. The token comes from `HF_TOKEN` or from your Hugging Face sign-in on this computer, goes to Hugging Face only and is not stored |
 | `contexa model status` | Shows the edition in use, the previous one, the server and the Zero Trust mode; changes nothing |
 | `contexa model rollback` | Puts the previous edition back in use |
 | `contexa model bundle --out <folder>` | Puts everything the installation needs into a new or empty folder |
@@ -271,11 +291,16 @@ contexa poc report   # the page for you and the file to send
 - **What you do:** say of 35 decisions in the console whether they were right (Contexa picks some every day), and make
   12 checks with test accounts. `contexa poc status` always names the next step.
 - **What the file holds:** how often circumstances came together ("from outside", "not assigned"), only those at least
-  three people share; the circumstances of decisions you marked as wrong, each of which you agree to; and counts. Every
-  word in it comes from [one list](src/core/poc/situation.js) in the source of this command.
+  three people share; the circumstances of decisions you marked as wrong, each of which you agree to; counts; and the
+  version of Contexa and of its model. Every word in it comes from [one list](src/core/poc/situation.js) in the source of
+  this command.
 - **What it never holds:** names, accounts, addresses, times, documents, the text of a request, your notes, or the
   answers of another company's model.
-- **The command sends nothing.** You read the file and mail it, or you do not.
+- **The command sends nothing.** You read the file and mail it, or you do not. A person looks at every mail, usually within
+  two days, and answers with a participation number for the edition that is given on request, or with what is missing.
+  What is kept of your mail, and for how long, is [here](https://ctxa.ai/trust#participants).
+- **Afterwards:** the file ends the period it is about. `contexa poc start --again` begins the next one, in SHADOW or, now
+  that you know Contexa, in the mode your application runs in. Who sends a new file every three months gets new editions first.
 
 It only reads Contexa's own tables, through the `psql` in Docker, also when the database is your own (`--db-url`). The
 one thing it adds to the project is a setting in the file `contexa init` wrote, and `contexa reset` takes it away.
@@ -309,7 +334,7 @@ any more, `contexa reset` offers to remove them (or use `contexa reset --service
 | `OLLAMA_MISSING` / `OLLAMA_NOT_ON_CARD` | Install Ollama from https://ollama.com/download and start it, or use `--provider openai`. Outside Docker it is needed where Docker does not reach the graphics card, as on a Mac |
 | `STARTER_UNAVAILABLE` | Your build cannot download the Contexa starter; check its network/proxy or repository settings |
 | You need the admin-console password | It was shown at the end of `contexa init` and is the value of `contexa.iam.seed.admin.password` in `~/.contexa/credentials.properties`. Contexa creates the account `admin` when the application starts as the same user on the same computer |
-| `POC_MODE` | The trial runs in SHADOW mode only. Switch the mode in the admin console, or set `contexa.security.zerotrust.mode: SHADOW` |
+| `POC_MODE` | The first trial runs in SHADOW mode. Switch the mode in the admin console, or set `contexa.security.zerotrust.mode: SHADOW` |
 | `POC_DATABASE` | `contexa poc` reads the records of your application: start Docker, and start the application once with Contexa |
 | The application does not start | Run `contexa doctor` |
 

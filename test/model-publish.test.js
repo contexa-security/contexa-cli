@@ -9,7 +9,7 @@ const fs = require('fs-extra');
 const path = require('node:path');
 
 const {
-  PICKLE, adapterFiles, adapterFolder, active, computer, listen, mergedFiles, mergedFolder, sha256, tensorsFile, writeFiles,
+  PICKLE, adapterFiles, adapterFolder, active, computer, listen, mergedFiles, mergedFolder, modelsHome, sha256, tensorsFile, withCatalog, writeFiles,
 } = require('./model-fixtures');
 
 const REPOSITORY = 'example/contexa-l1';
@@ -243,6 +243,44 @@ test('publish names both folders when only the merged model is installed, and ta
   assert.equal(swapped.code, 1, swapped.output);
   assert.match(swapped.stderr, /MODEL_ADAPTER_UNFIT/);
   assert.equal(hub.commit(), undefined, 'nothing was uploaded');
+});
+
+test('a model that was given on request is not uploaded: as installed, as a copy, beside another model, or into a private repository', async t => {
+  const { sandbox, card, adapter, project, run } = await publisher(t);
+  const commit = 'f'.repeat(40);
+  const under = (folder, files) => Object.fromEntries(Object.entries(files).map(([name, data]) => [`${folder}/${name}`, data]));
+  const files = { ...adapterFiles('people'), ...under('agents', adapterFiles('agents')), ...under('base', mergedFiles('base')) };
+  const part = folder => Object.fromEntries(Object.entries(files).filter(([name]) => path.posix.dirname(name) === folder).map(([name, data]) => [path.posix.basename(name), sha256(data)]));
+  const known = withCatalog({ onRequest: { enterprise: { version: '9.9.9', repository: 'example/on-request', commit, files: part('.'), agents: part('agents'), base4bit: part('base') } } });
+  const source = await listen(t, (request, response) => {
+    const data = files[request.url.replace(`/example/on-request/resolve/${commit}/`, '')];
+    if (data) response.end(data);
+    else response.writeHead(404).end();
+  });
+  const installed = await run(['model', 'install', '--yes', '--edition', 'enterprise', '--dir', project], { ...known, HF_ENDPOINT: source.url, HF_TOKEN: TOKEN });
+  assert.equal(installed.code, 0, installed.output);
+
+  const hub = await huggingFace(t);
+  const publish = args => run(['model', 'publish', '--yes', '--card', card, '--repo', REPOSITORY, ...args], { ...known, HF_ENDPOINT: hub.url, HF_TOKEN: TOKEN });
+  const home = path.join(modelsHome(sandbox), commit);
+  const copy = path.join(sandbox.root, 'my-own-model');
+  await fs.copy(home, copy);
+  await fs.remove(path.join(copy, 'model.json'));
+  const agentsOnly = path.join(sandbox.root, 'renamed');
+  await fs.copy(path.join(home, 'agents'), agentsOnly);
+  const weights = path.join(sandbox.root, 'somewhere');
+  await writeFiles(weights, { 'config.json': Buffer.from('{}'), 'part-1.safetensors': files['base/model.safetensors'] });
+  for (const [name, args] of Object.entries({
+    installed: [], private: ['--private'], copy: ['--adapter', copy], agentsOnly: ['--adapter', agentsOnly], beside: ['--adapter', adapter, '--merged', weights],
+    report: ['--adapter', adapter, '--report', weights],
+  })) {
+    const refused = withoutToken(await publish(args));
+    assert.equal(refused.code, 1, `${name}: ${refused.output}`);
+    assert.match(refused.stderr, /MODEL_PUBLISH_ON_REQUEST .*Nothing was uploaded/, name);
+  }
+  assert.deepEqual(hub.calls, [], 'Hugging Face was not asked for anything');
+  const own = await publish(['--adapter', adapter]);
+  assert.equal(own.code, 0, own.output);
 });
 
 test('publish puts nothing before others that runs code when it is read, whatever its name says', async t => {

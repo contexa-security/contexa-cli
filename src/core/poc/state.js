@@ -6,7 +6,7 @@
 const crypto = require('crypto');
 const fs = require('fs-extra');
 const path = require('path');
-const { isContexaSettings } = require('../injector/config');
+const { TRIAL_NOTE, isContexaSettings } = require('../injector/config');
 const { canonicalProjectKey } = require('../local-infra');
 const { INSTALL_MODES, acquireInstallLock, loadManifest, recordChange, releaseInstallLock, sha256FileSync, toRelative } = require('../manifest');
 const { osContexaHome } = require('../project');
@@ -56,7 +56,7 @@ async function writeShare(installRoot, settings, share) {
     const entry = manifest.files.find(item => item.relativePath === toRelative(installRoot, file));
     if (!entry || entry.currentChecksum !== sha256FileSync(file)) return false;
     const text = await fs.readFile(file, 'utf8');
-    await fs.writeFile(file, `${text}${text.endsWith('\n') ? '' : '\n'}${['---', '# Added by `contexa poc start`: how much of the ordinary allowed decisions is kept.',
+    await fs.writeFile(file, `${text}${text.endsWith('\n') ? '' : '\n'}${['---', TRIAL_NOTE,
       'contexa:', '  pqa:', '    oss:', '      sealed-evidence:', `        sample-percent: ${share}`, ''].join('\n')}`);
     await recordChange(installRoot, file, { kind: entry.kind, reason: 'contexa poc start' });
     return true;

@@ -79,16 +79,31 @@ async function open(url, token) {
 
 const downloadError = (url, error) => modelError('MODEL_DOWNLOAD_FAILED', 'models.error.download', url, error.message);
 
-async function download(url, target, token) {
+// `token` and `repository`: of files that are given to some accounts only.
+async function download(url, target, token, repository) {
   try {
     await pipeline(await open(url, token), fs.createWriteStream(target));
   } catch (error) {
-    // For a repository that a token may not read, the Hub answers as if it were not there.
-    if (token && [401, 403, 404].includes(error.status)) {
-      throw modelError('MODEL_SUBSCRIPTION_REFUSED', 'models.error.subscriptionRefused', url, error.message);
-    }
+    // For a repository that an account may not read, the Hub can answer as if it were not there.
+    if (token && [401, 403, 404].includes(error.status)) throw await refused(repository, token, error);
     throw downloadError(url, error);
   }
+}
+
+// Which of the three it is: a sign-in that is no longer good, an account that was not let in (or not yet), or one that cannot be told.
+async function refused(repository, token, error) {
+  const page = `https://huggingface.co/${repository}`;
+  let account;
+  try {
+    const chunks = [];
+    for await (const chunk of await open(`${hubUrl()}/api/whoami-v2`, token)) chunks.push(chunk);
+    account = String(JSON.parse(Buffer.concat(chunks).toString('utf8')).name || '');
+  } catch (reason) {
+    if (reason.status === 401) return modelError('MODEL_ACCESS_SIGN_IN_ENDED', 'models.error.accessSignInEnded', page);
+  }
+  return /^[\w.-]{1,96}$/.test(account || '')
+    ? modelError('MODEL_ACCESS_REFUSED', 'models.error.accessRefused', page, account, error.message)
+    : modelError('MODEL_ACCESS_REFUSED', 'models.error.accessRefusedUnknown', page, error.message);
 }
 
 // The files of a repository at a commit: { path, bytes, sha256 } for a large file, { path, bytes, blob } (git's own sha1) for

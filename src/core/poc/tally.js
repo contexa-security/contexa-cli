@@ -6,7 +6,7 @@
 
 const { FACTS, PROMPTS, VALUES, factsOf } = require('./situation');
 
-const FORMAT = 'contexa-poc-report/1';
+const FORMAT = 'contexa-poc-report/2';
 // A combination that fewer people share could point at one of them.
 const LEAST = 3;
 // A wrong decision of which fewer circumstances are left says too little to be of use.
@@ -112,11 +112,21 @@ function exercisesOf(exercises, ours) {
 // --- the last look ------------------------------------------------------------------------------
 
 const whole = value => Number.isInteger(value) && value >= 0;
-const KEYS = ['format', 'engine', 'prompt', 'model', 'days', 'decisions', 'people', 'share', 'table', 'wrong', 'reviewed', 'exercises'];
+const KEYS = ['format', 'engine', 'prompt', 'model', 'edition', 'mode', 'round', 'days', 'decisions', 'people', 'share', 'table', 'wrong', 'reviewed', 'exercises'];
+// The first form did not say which edition of the model decided, in which mode, and the how-manieth file of a project it is.
+const FORMER = 'contexa-poc-report/1';
+const FORMER_KEYS = KEYS.filter(key => !['edition', 'mode', 'round'].includes(key));
 const TABLE_KEYS = ['decisions', 'always', 'one', 'two'];
 const WRONG_KEYS = ['answer', 'should', 'situation'];
 // Whose model decided: the Contexa model, another one, or both.
 const MODELS = ['contexa', 'other', 'both'];
+// Which edition of the Contexa model: one Contexa released, one the customer put in themselves, several in turn, or one that runs on
+// another computer. Null when no Contexa model decided.
+const EDITION = /^(?:community|enterprise) \d{1,3}\.\d{1,3}\.\d{1,3}$/;
+const OTHER_EDITIONS = ['own', 'more than one', 'not known'];
+// Whether the decisions were only recorded, or applied as well.
+const MODES = ['shadow', 'enforce', 'both', 'not known'];
+const modeOf = ({ shadow = 0, enforce = 0 }) => (shadow && enforce ? 'both' : shadow ? 'shadow' : enforce ? 'enforce' : 'not known');
 const keysAre = (value, keys) => value !== null && typeof value === 'object' && !Array.isArray(value)
   && Object.keys(value).length === keys.length && keys.every(key => Object.hasOwn(value, key));
 const BAND_NAMES = BANDS.map(([, name]) => name);
@@ -127,9 +137,16 @@ const cell = (row, facts) => Array.isArray(row) && row.length === facts + 2 && r
 function faults(report) {
   const found = [];
   const must = (good, place) => { if (!good) found.push(place); };
-  if (!keysAre(report, KEYS)) return ['report'];
+  const former = report !== null && typeof report === 'object' && report.format === FORMER;
+  if (!keysAre(report, former ? FORMER_KEYS : KEYS)) return ['report'];
   const { table, wrong, reviewed, exercises } = report;
-  must(report.format === FORMAT, 'format');
+  must(former || report.format === FORMAT, 'format');
+  if (!former) {
+    must(report.model === 'other' ? report.edition === null
+      : typeof report.edition === 'string' && (EDITION.test(report.edition) || OTHER_EDITIONS.includes(report.edition)), 'edition');
+    must(MODES.includes(report.mode), 'mode');
+    must(whole(report.round) && report.round >= 1 && report.round <= 999, 'round');
+  }
   must(report.engine === null || (typeof report.engine === 'string' && /^\d{1,3}\.\d{1,3}\.\d{1,3}$/.test(report.engine)), 'engine');
   must(PROMPTS.includes(report.prompt), 'prompt');
   must(MODELS.includes(report.model), 'model');
@@ -153,7 +170,7 @@ function faults(report) {
 }
 
 const wordsIn = text => text.match(/[\p{L}\p{N}_.-]+/gu) || [];
-const FIXED = new Set([...Object.keys(VALUES), ...Object.values(VALUES).flat(), ...ANSWERS, ...SHOULD, ...EXERCISE_NAMES, ...BAND_NAMES, ...PROMPTS, ...MODELS, FORMAT,
+const FIXED = new Set([...Object.keys(VALUES), ...Object.values(VALUES).flat(), ...ANSWERS, ...SHOULD, ...EXERCISE_NAMES, ...BAND_NAMES, ...PROMPTS, ...MODELS, ...OTHER_EDITIONS, ...MODES, FORMAT,
   ...KEYS, ...TABLE_KEYS, ...WRONG_KEYS, 'stopped', 'allowed', 'right', 'wrong', 'done'].flatMap(wordsIn));
 
 // Which of the customer's own words (`words`: all there are in the texts of the decisions, and the names beside them) stand in the
@@ -166,10 +183,10 @@ function ownWordsIn(report, words) {
     else if (Array.isArray(value)) value.forEach(walk);
     else if (value !== null && typeof value === 'object') for (const [key, inner] of Object.entries(value)) { look(key); walk(inner); }
   };
-  walk({ ...report, engine: null });
+  walk({ ...report, engine: null, edition: null });
   return [...found];
 }
 
 module.exports = {
-  ANSWERS, EXERCISES, FORMAT, LEAST, STOPPED, bandOf, commonFacts, exercisesOf, faults, inShare, ownWordsIn, reviewedOf, shouldHaveBeen, tableOf, wordsIn,
+  ANSWERS, EXERCISES, FORMAT, FORMER, LEAST, STOPPED, bandOf, commonFacts, exercisesOf, faults, inShare, modeOf, ownWordsIn, reviewedOf, shouldHaveBeen, tableOf, wordsIn,
 };

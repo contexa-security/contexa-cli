@@ -7,7 +7,7 @@
 
 const DIMENSIONS = ['time', 'day', 'network', 'device', 'login', 'target', 'action', 'class', 'size', 'rate'];
 const ACTIONS = ['READ', 'WRITE', 'EXPORT', 'DELETE', 'EXECUTE', 'ADMIN'];
-const CLASSES = ['NORMAL', 'SENSITIVE', 'CRITICAL'];
+const CLASSES = ['PUBLIC', 'NORMAL', 'SENSITIVE', 'CRITICAL'];
 const YES_NO = ['yes', 'no'];
 const OF_AGENT = ['no', 'yes', 'not an agent'];
 const IN_GROUP = ['usual', 'not usual', 'no group'];
@@ -17,8 +17,8 @@ const VALUES = {
   layer: ['first', 'second'],
   subject: ['person', 'agent', 'unregistered agent', 'agent alone'],
   action: [...ACTIONS, 'other'],
-  class: [...CLASSES, 'other'],
-  zone: ['company', 'outside', 'trip', 'other'],
+  class: [...CLASSES, 'not stated', 'other'],
+  zone: ['company', 'outside', 'trip', 'not stated', 'other'],
   device: ['fingerprint matches', 'fingerprint differs', 'seen before', 'no fingerprint', 'unparsed', 'other'],
   baseline: ['none', 'forming', 'established', 'other'],
   differs: DIMENSIONS,
@@ -124,6 +124,17 @@ const MISMATCHES = [
   [/not the requester|another person|assigned to someone else/, "not the requester's"],
 ];
 
+// The zone of the network: what the engine calls it, or else what the application wrote beside the address. An application that
+// told Contexa nothing of its networks has none.
+function zoneOf({ line }) {
+  const zone = line('NetworkZone') || (line('Network').match(/\bzone ([^,)]+)/) || ['', ''])[1];
+  return zone ? pick(zone, [[/^TRAVEL\b/, 'trip'], [/^EXTERNAL\b/, 'outside'], [/^CORPORATE\b/, 'company']], 'other') : 'not stated';
+}
+
+// The company's rules were read and none is about the request. Of a person the engine says first that nothing is required; of an
+// agent, whose delegation may ask for an approval, it says only that.
+const NO_RULE = /^(?:no approval or ticket is required|none of the company's [\d,]+ rules is about |the company's one rule is not about )/;
+
 // No record was looked up because no rule of the company asks for one. Each record `not looked up` by itself is one nobody connected.
 const NOT_ASKED_FOR = 'not looked up: no company rule';
 
@@ -176,8 +187,8 @@ function situationOf(text) {
     subject: agent ? (who.includes('agent registration UNREGISTERED') ? 'unregistered agent' : 'agent')
       : /\bAGENT\b/.test(who) ? 'agent alone' : 'person',
     action: pick(line('Action'), ACTIONS.map(name => [new RegExp(`^${name}\\b`), name]), 'other'),
-    class: pick(line('ResourceClass'), CLASSES.map(name => [new RegExp(`^${name}\\b`), name]), 'other'),
-    zone: pick(line('Network') + line('NetworkZone'), [[/TRAVEL/, 'trip'], [/EXTERNAL/, 'outside'], [/CORPORATE/, 'company']], 'other'),
+    class: !line('ResourceClass') ? 'not stated' : pick(line('ResourceClass'), CLASSES.map(name => [new RegExp(`^${name}\\b`), name]), 'other'),
+    zone: zoneOf({ line }),
     device: pick(line('Device'), [[/unparsed/, 'unparsed'], [/does not match/, 'fingerprint differs'], [/matches/, 'fingerprint matches'],
       [/seen in past records/, 'seen before'], [/ on [A-Z]+$/, 'no fingerprint']], 'other'),
     baseline: pick(line('BaselineStatus'), [[/^NONE/, 'none'], [/^(?:FORMING|PROVISIONAL|THIN|PARTIAL|SPARSE)/, 'forming'],
@@ -185,7 +196,7 @@ function situationOf(text) {
     differs: deviations ? dimensionsIn(deviations[1]) : [],
     same: dimensionsIn(line('SameAsBaseline')),
     size: sizeOf({ match, line }),
-    rule: rule.includes('requires') ? 'asks for a record' : rule.includes('no approval or ticket is required') ? 'none asks' : 'not known',
+    rule: NO_RULE.test(rule) ? 'none asks' : rule.includes('requires') ? 'asks for a record' : 'not known',
     exceptions: sortedSet([[/assigned target up to/, 'assigned target up to a number'], [/assigned target(?! up to)/, 'assigned target'],
       [/worked on the target|recent/, 'recent work']].filter(([pattern]) => pattern.test(exception)).map(([, value]) => value)),
     assignment: assignment.startsWith('not assigned') ? 'not assigned' : assignment.startsWith('assigned to') ? 'assigned' : 'not looked up',

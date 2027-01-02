@@ -9,9 +9,9 @@ const fs = require('fs-extra');
 const path = require('node:path');
 const yaml = require('js-yaml');
 
-const { localStatePath, snapshotDirectory } = require('./harness');
+const { createGradleProject, localStatePath, snapshotDirectory } = require('./harness');
 const {
-  GPU_8G, active, adapterFiles, adapterFolder, computer, listen, mergedFiles, mergedFolder, modelsHome, sha256, writeFiles,
+  GPU_8G, active, adapterFiles, adapterFolder, computer, listen, mergedFiles, mergedFolder, modelsHome, sha256, withCatalog, writeFiles,
 } = require('./model-fixtures');
 
 const catalog = require('../src/core/model-catalog.json');
@@ -21,7 +21,7 @@ const store = require('../src/core/model-store');
 
 const OFFICIAL_IMAGE = 'vllm/vllm-openai:v0.35.0';
 const GPU_16G = JSON.stringify({ ...GPU_8G, nvidiaVramGb: 16 });
-const REPOSITORY = 'example/contexa-subscription';
+const REPOSITORY = 'example/contexa-on-request';
 const COMMIT = 'd'.repeat(40);
 const TOKEN = 'hf_test_not_a_real_token_2222';
 const hashes = files => Object.fromEntries(Object.entries(files).map(([name, data]) => [name, sha256(data)]));
@@ -99,11 +99,11 @@ test('the server of an 8 GB card lays both adapters on the base model of the edi
   assert.equal(service({ offline: true }).command, command, 'the same without the internet');
 });
 
-test('of a subscription a card of 16 GB downloads the two adapters and a card of 8 GB the base model with them', async t => {
+test('of an edition on request a card of 16 GB downloads the two adapters and a card of 8 GB the base model with them', async t => {
   const files = withBase('private');
   const part = (folder, all = files) => Object.fromEntries(Object.entries(hashes(all)).filter(([name]) => path.posix.dirname(name) === folder)
     .map(([name, hash]) => [path.posix.basename(name), hash]));
-  const release = { repository: REPOSITORY, commit: COMMIT, files: part('.'), agents: part('agents'), base4bit: part('base') };
+  const release = { version: '9.9.9', repository: REPOSITORY, commit: COMMIT, files: part('.'), agents: part('agents'), base4bit: part('base') };
   const asked = [];
   const hub = await listen(t, (request, response) => {
     const name = request.url.replace(`/${REPOSITORY}/resolve/${COMMIT}/`, '');
@@ -111,19 +111,18 @@ test('of a subscription a card of 16 GB downloads the two adapters and a card of
     if (request.headers.authorization !== `Bearer ${TOKEN}` || !files[name]) response.writeHead(404).end();
     else response.end(files[name]);
   });
-  const subscribe = async (given, more = {}) => {
+  const installed = async (given, more = {}) => {
     const machine = await computer(t);
-    const file = path.join(machine.sandbox.root, 'contexa-edition.json');
-    await fs.writeJson(file, { release: given });
     asked.length = 0;
-    const result = await machine.run(['model', 'install', '--yes', '--subscription', file, '--dir', machine.project], { HF_ENDPOINT: hub.url, HF_TOKEN: TOKEN, ...more });
+    const result = await machine.run(['model', 'install', '--yes', '--edition', 'enterprise', '--dir', machine.project],
+      { ...withCatalog({ onRequest: { enterprise: given } }), HF_ENDPOINT: hub.url, HF_TOKEN: TOKEN, ...more });
     return { machine, result };
   };
 
-  const small = await subscribe(release);
+  const small = await installed(release);
   assert.equal(small.result.code, 0, small.result.output);
   assert.deepEqual([...asked].sort(), Object.keys(files).sort());
-  const large = await subscribe(release, { CONTEXA_TEST_HARDWARE_PROBE: GPU_16G });
+  const large = await installed(release, { CONTEXA_TEST_HARDWARE_PROBE: GPU_16G });
   assert.equal(large.result.code, 0, large.result.output);
   assert.deepEqual([...asked].sort(), Object.keys(twoAdapters('private')).sort(), 'the base model is the public one there');
   const record = await fs.readJson(path.join(modelsHome(large.machine.sandbox), COMMIT, 'model.json'));
@@ -131,13 +130,57 @@ test('of a subscription a card of 16 GB downloads the two adapters and a card of
   assert.equal(llmOf(await settingsOf(large.machine)).layer1['agent-model'], 'contexa-l1-agents');
 
   // An engine that does not know the setting would hand the requests of agents to the adapter for people without a word.
-  const ahead = await subscribe({ ...release, minimumContexa: '99.0.0' });
+  const ahead = await installed({ ...release, minimumContexa: '99.0.0' });
   assert.equal(ahead.result.code, 1, ahead.result.output);
   assert.match(ahead.result.stderr, /MODEL_NEEDS_NEWER_CONTEXA .*99\.0\.0/);
   assert.deepEqual(asked, []);
-  const torn = await subscribe({ ...release, agents: { 'adapter_config.json': release.agents['adapter_config.json'] } });
+  const torn = await installed({ ...release, agents: { 'adapter_config.json': release.agents['adapter_config.json'] } });
   assert.match(torn.result.stderr, /MODEL_RELEASE_INVALID/);
   assert.deepEqual(asked, []);
+});
+
+test('a project that names an older Contexa is not set up with an edition that needs a newer one, and one whose version cannot be read is told', async t => {
+  const files = twoAdapters('private');
+  const part = folder => Object.fromEntries(Object.entries(hashes(files)).filter(([name]) => path.posix.dirname(name) === folder).map(([name, hash]) => [path.posix.basename(name), hash]));
+  const release = { version: '9.9.9', repository: REPOSITORY, commit: COMMIT, minimumContexa: '0.6.0', files: part('.'), agents: part('agents') };
+  const asked = [];
+  const hub = await listen(t, (request, response) => {
+    asked.push(request.url);
+    response.end(files[request.url.replace(`/${REPOSITORY}/resolve/${COMMIT}/`, '')]);
+  });
+  const machine = await computer(t);
+  const more = { ...withCatalog({ onRequest: { enterprise: release } }), HF_ENDPOINT: hub.url, HF_TOKEN: TOKEN, CONTEXA_TEST_HARDWARE_PROBE: GPU_16G };
+  const naming = async (project, version) => {
+    const file = path.join(project, 'build.gradle');
+    const text = (await fs.readFile(file, 'utf8')).replace(/\n.*spring-boot-starter-contexa.*/, '');
+    await fs.writeFile(file, text.replace('dependencies {', `dependencies {\n    implementation "ai.ctxa:spring-boot-starter-contexa:${version}"`));
+  };
+  const request = () => machine.run(['model', 'install', '--yes', '--edition', 'enterprise', '--dir', machine.project], more);
+
+  await naming(machine.project, '0.5.0');
+  const before = await snapshotDirectory(machine.project);
+  const old = await request();
+  assert.equal(old.code, 1, old.output);
+  assert.match(old.stderr, /MODEL_NEEDS_NEWER_CONTEXA .*needs Contexa 0\.6\.0 or later, and the build file of this project names 0\.5\.0/);
+  assert.deepEqual([asked, await snapshotDirectory(machine.project)], [[], before]);
+  assert.equal(await fs.pathExists(modelsHome(machine.sandbox)), false);
+
+  await naming(machine.project, '0.6.0');
+  const fits = await request();
+  assert.equal(fits.code, 0, fits.output);
+  assert.doesNotMatch(fits.stdout, /could not be read/);
+
+  // Another project on the same computer uses the edition that is in use.
+  const second = await createGradleProject(machine.sandbox.root, 'second-app');
+  const init = () => machine.run(['init', '--yes', '--provider', 'dedicated', '--dir', second], more);
+  await naming(second, '0.5.0');
+  const other = await init();
+  assert.equal(other.code, 1, other.output);
+  assert.match(other.stderr, /MODEL_NEEDS_NEWER_CONTEXA/);
+  await naming(second, '${contexaVersion}');
+  const unread = await init();
+  assert.equal(unread.code, 0, unread.output);
+  assert.match(unread.stdout, /needs Contexa 0\.6\.0 or later\. The version of spring-boot-starter-contexa in the build file could not be read/);
 });
 
 test('a bundle of two adapters holds their 4-bit base model, needs nothing else, and is refused by a command that installs an older Contexa', async t => {
@@ -213,9 +256,18 @@ test('verify tells when the server does not serve the model for agents, and when
   assert.equal((await install(machine, await writeFiles(path.join(machine.sandbox.root, 'edition-three'), withBase('three')))).code, 0);
   const { current } = await active(machine.sandbox);
   const cards = [{ id: 'contexa-l1', root: `/contexa/models/${current}` }];
+  const asked = [];
+  let agentsSay = '{"status":"ready"}';
   const server = await listen(t, (request, response) => {
-    response.setHeader('content-type', 'application/json');
-    response.end(JSON.stringify(request.url === '/v1/models' ? { data: cards } : { choices: [{ message: { content: '{"status":"ready"}' } }] }));
+    let body = '';
+    request.on('data', chunk => { body += chunk; });
+    request.on('end', () => {
+      response.setHeader('content-type', 'application/json');
+      if (request.url === '/v1/models') return response.end(JSON.stringify({ data: cards }));
+      const { model } = JSON.parse(body);
+      asked.push(model);
+      return response.end(JSON.stringify({ choices: [{ message: { content: model === 'contexa-l1' ? '{"status":"ready"}' : agentsSay } }] }));
+    });
   });
   const state = await fs.readJson(localStatePath(machine.sandbox));
   await fs.writeJson(localStatePath(machine.sandbox), { ...state, vllm: { ...state.vllm, port: server.port } });
@@ -226,8 +278,16 @@ test('verify tells when the server does not serve the model for agents, and when
 
   assert.match((await verify()).output, /does not serve contexa-l1-agents/);
   cards.push({ id: 'contexa-l1-agents', root: `/contexa/models/${current}/agents` });
+  asked.length = 0;
   const ready = await verify();
   assert.equal(ready.code, 0, ready.output);
+  assert.deepEqual(asked, ['contexa-l1', 'contexa-l1-agents'], 'each of the two is asked');
+  agentsSay = 'not an answer';
+  const broken = await verify();
+  assert.equal(broken.code, 1, broken.output);
+  assert.match(broken.output, /v Request \(people\): a JSON answer/);
+  assert.match(broken.output, /x Request \(agents\): the answer is not JSON/);
+  agentsSay = '{"status":"ready"}';
   await fs.writeFile(settings, text.replaceAll(/^ *agent-model: .*\r?\n/gm, ''));
   const unasked = await verify();
   assert.equal(unasked.code, 1, unasked.output);

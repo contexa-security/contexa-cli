@@ -188,7 +188,7 @@ function printChanges({ project, installRoot, mainClass, configPlan, securityMod
 }
 
 function printReady(context) {
-  const { apiKey, securityMode, bootDefaultUser, administrator, external,
+  const { apiKey, securityMode, bootDefaultUser, administrator, external, project,
     provider, models, database, mailUi, ollamaUrl } = context;
   const heading = key => console.log(chalk.white(`\n  ${t(key)}`));
   const row = (labelKey, text) => console.log(`    ${chalk.white(pad(t(labelKey), 12))}${text}`);
@@ -197,7 +197,10 @@ function printReady(context) {
   // What was set up on this computer, with every value a person might look for. Nothing here has to be typed
   // anywhere: the settings file of the project already holds it.
   heading('init.done.ready');
-  if (external) {
+  // contexa replaces no setting of the application, so an address written there is the one in use.
+  if (project.hostConfigKeys.has('contexa.datasource.url')) {
+    row('init.done.label.database', t('init.done.ready.databaseOwn', external ? external.url : database.database));
+  } else if (external) {
     row('init.done.label.database', t('init.done.ready.databaseExternal', external.url, external.username));
   } else if (database) {
     row('init.done.label.database', t('init.done.ready.database', database.database, database.url));
@@ -250,11 +253,15 @@ async function printDone(context) {
   for (const [key, link] of [['site', 'https://ctxa.ai'], ['docs', t('init.done.links.docsUrl')], ['demo', 'https://demo.ctxa.ai']]) {
     console.log(`    ${chalk.white(pad(t(`init.done.label.${key}`), 12))}${link}`);
   }
-  printHelp();
+  printHelp(context);
 }
 
-function printHelp() {
-  console.log(chalk.gray(`\n  ${t('init.done.doctor')}`));
+function printHelp(context) {
+  console.log(chalk.gray(`\n  ${t('init.done.generative')}`));
+  // A trial needs an application real people use, and a mode that stops nobody.
+  const mode = (setting(context, 'contexa.security.zerotrust.mode') || 'ENFORCE').toUpperCase();
+  if (!context.project.createdSample && mode === 'SHADOW') console.log(chalk.gray(`  ${t('init.done.trial')}`));
+  console.log(chalk.gray(`  ${t('init.done.doctor')}`));
   console.log(chalk.gray(`  ${t('init.done.reset')}`));
 }
 
@@ -284,7 +291,7 @@ async function finishInTerminal(context) {
   // The addresses and passwords: nothing has to be typed anywhere.
   console.log(chalk.gray(`    - ${t('init.done.where', relative(context.installRoot, context.configPlan.filePath), credentialsPath())}`));
   if (context.dedicatedNext) console.log(chalk.yellow(`    ! ${t('init.done.ready.dedicatedNext')}`));
-  printHelp();
+  printHelp(context);
   console.log('');
   if (!await askRun(context)) {
     context.protects = await findsProtectable(context);

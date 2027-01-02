@@ -11,7 +11,7 @@ const yaml = require('js-yaml');
 
 const { localStatePath, snapshotDirectory } = require('./harness');
 const {
-  BASE_MODEL, GPU_8G, active, adapterFiles, adapterFolder, computer, gitBlob, listen, modelsHome, sha256, writeFiles,
+  BASE_MODEL, GPU_8G, active, adapterFiles, adapterFolder, computer, gitBlob, listen, modelsHome, sha256, withCatalog, writeFiles,
 } = require('./model-fixtures');
 
 const catalog = require('../src/core/model-catalog.json');
@@ -246,6 +246,30 @@ test('install --offline refuses a bundle of another graphics card size or anothe
   assert.equal(none.code, 1, none.output);
   assert.match(none.stderr, /MODEL_BUNDLE_UNFINISHED/);
   assert.deepEqual(await snapshotDirectory(to.sandbox.root), before);
+});
+
+test('a bundle can name an edition of Contexa only when its files are those of that edition', async t => {
+  const from = await madeBundle(t);
+  const to = await closed(t);
+  const before = await snapshotDirectory(to.sandbox.root);
+  const listFile = path.join(from.out, 'bundle.json');
+  const list = await fs.readJson(listFile);
+  const { release, onRequest, earlier } = catalog.adapter;
+  for (const commit of [release.commit, onRequest.enterprise.commit, ...Object.keys(earlier)]) {
+    await fs.writeJson(listFile, { ...list, edition: commit });
+    const refused = await to.install(from.out);
+    assert.equal(refused.code, 1, refused.output);
+    assert.match(refused.stderr, new RegExp(`MODEL_BUNDLE_NOT_THE_RELEASE .*${commit}`));
+    assert.deepEqual(await snapshotDirectory(to.sandbox.root), before);
+  }
+
+  const commit = 'c'.repeat(40);
+  const files = Object.fromEntries(Object.entries(list.files).filter(([name]) => name.startsWith('adapter/')).map(([name, file]) => [name.slice('adapter/'.length), file.sha256]));
+  await fs.writeJson(listFile, { ...list, edition: commit });
+  const good = await to.install(from.out, withCatalog({ earlier: { [commit]: { edition: 'community', version: '1.0.1', files } } }));
+  assert.equal(good.code, 0, good.output);
+  assert.match(good.stdout, /Contexa Community 4B 1\.0\.1 \(cccccccccccc\)/);
+  assert.equal((await active(to.sandbox)).current, commit);
 });
 
 test('when the build cannot get the Java dependencies, install --offline names them and leaves the project as it was', async t => {

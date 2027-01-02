@@ -10,6 +10,27 @@ const { t } = require('./i18n');
 const { DEDICATED_MODEL } = require('./injector/config');
 const local = require('./local-infra');
 const store = require('./model-store');
+const { starter } = require('../../release-manifest.json');
+
+// Whether the first of two released versions is the older one.
+function olderThan(version, other) {
+  const numbers = value => String(value).split('.').map(part => parseInt(part, 10) || 0);
+  const [left, right] = [numbers(version), numbers(other)];
+  const at = [0, 1, 2].find(index => (left[index] || 0) !== (right[index] || 0));
+  return at !== undefined && (left[at] || 0) < (right[at] || 0);
+}
+
+// An edition can need a Contexa that knows how to use it: an older one would hand the requests of agents to the model for people and say
+// nothing. A starter that is in the build file already stays at its version, so that version counts and not the one contexa would add.
+function refuseOlderContexa({ minimumContexa }, { hasContexta, contextaVersion }) {
+  if (!minimumContexa || !hasContexta) return;
+  const version = String(contextaVersion || '');
+  if (!/^\d+\.\d+/.test(version)) {
+    console.log(chalk.yellow(`  ! ${t('models.install.versionUnread', minimumContexa, starter.artifactId)}`));
+  } else if (olderThan(version, minimumContexa)) {
+    throw store.modelError('MODEL_NEEDS_NEWER_CONTEXA', 'models.error.projectOlder', minimumContexa, version, starter.artifactId, starter.version);
+  }
+}
 
 async function modelToInstall(source, bundle = null) {
   const before = await store.modelState();
@@ -24,6 +45,7 @@ async function modelToInstall(source, bundle = null) {
     from: source.origin.path || source.origin.repository,
     rewritten: wasThere && !await store.isPlaced(source),
     bundle,
+    minimumContexa: source.minimumContexa || null,
     async place(serverPlan) {
       const spinner = ora({ text: t('models.step.placing'), discardStdin: false }).start();
       try {
@@ -65,4 +87,4 @@ async function undoInstall({ before, server, edition }) {
   }
 }
 
-module.exports = { modelToInstall };
+module.exports = { modelToInstall, olderThan, refuseOlderContexa };

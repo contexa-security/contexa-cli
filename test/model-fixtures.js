@@ -66,7 +66,16 @@ const mergedFolder = (sandbox, seed, config) => writeFiles(path.join(sandbox.roo
 const adapterFolder = (sandbox, seed) => writeFiles(path.join(sandbox.root, `adapter-${seed}`), adapterFiles(seed));
 
 const modelsHome = sandbox => path.join(contexaHome(sandbox), 'models', 'contexa-l1');
-const active = sandbox => fs.readJson(path.join(modelsHome(sandbox), 'active.json'));
+// Which edition is in use and which was before it.
+async function active(sandbox) {
+  const { current, previous } = await fs.readJson(path.join(modelsHome(sandbox), 'active.json'));
+  return { current, previous };
+}
+
+// The environment of a CLI with these changes to the `adapter` part of its model catalog.
+const withCatalog = adapter => ({
+  NODE_OPTIONS: `--require "${path.join(__dirname, 'other-catalog.cjs').split(path.sep).join('/')}"`, TEST_MODEL_CATALOG: JSON.stringify(adapter),
+});
 
 // A computer of its own: a home, a project and a fake Docker.
 async function computer(t, name = 'model-app') {
@@ -104,5 +113,5 @@ async function listen(t, handler) {
 
 module.exports = {
   BASE_MODEL, GPU_8G, PICKLE, active, adapterFiles, adapterFolder, computer, gitBlob, listen, mergedFiles, mergedFolder, modelsHome,
-  sha256, tensorsFile, writeFiles,
+  sha256, tensorsFile, withCatalog, writeFiles,
 };

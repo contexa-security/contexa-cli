@@ -42,6 +42,14 @@ const HEADER = [
   '',
 ];
 
+// What `contexa poc start` adds to that file, as a part of its own at the end: how large a sample of the decisions is kept.
+const TRIAL_NOTE = '# Added by `contexa poc start`: how much of the ordinary allowed decisions is kept.';
+
+function trialPart(text) {
+  const found = text.match(/^---\r?\n# Added by `contexa poc start`:/m);
+  return found ? text.slice(found.index) : '';
+}
+
 function isContexaSettings(text) {
   return String(text || '').replace(/^\uFEFF/, '').startsWith(SETTINGS_MARKER);
 }
@@ -274,9 +282,11 @@ async function addConfigImport(filePath, location) {
   return true;
 }
 
+// A trial under way keeps its sample when the file is written again, as with another edition of the model.
 async function writeContexaConfig(plan, settings) {
   await fs.ensureDir(path.dirname(plan.filePath));
-  await fs.writeFile(plan.filePath, renderContexaSettings(settings));
+  const before = await fs.readFile(plan.filePath, 'utf8').catch(() => '');
+  await fs.writeFile(plan.filePath, renderContexaSettings(settings) + (isContexaSettings(before) ? trialPart(before) : ''));
   if (plan.importTarget) await addConfigImport(plan.importTarget, FALLBACK_IMPORT);
 }
 
@@ -288,6 +298,7 @@ module.exports = {
   ADMIN_PASSWORD_PROPERTY,
   APP_USER_PASSWORD_PROPERTY,
   SETTINGS_MARKER,
+  TRIAL_NOTE,
   isContexaSettings,
   planContexaConfig,
   buildContexaSettings,

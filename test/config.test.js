@@ -16,6 +16,7 @@ const {
   isContexaSettings,
   planContexaConfig,
   buildContexaSettings,
+  TRIAL_NOTE,
   renderContexaSettings,
   addConfigImport,
   writeContexaConfig,
@@ -354,6 +355,24 @@ test('writeContexaConfig writes the settings file and the import together', asyn
       await writeContexaConfig(freshPlan, settings);
       assert.deepEqual(yaml.load(await fs.readFile(path.join(fresh, CONFIG_DIR_FILE), 'utf8')), settings);
     } finally { await fs.remove(fresh); }
+  } finally { await fs.remove(dir); }
+});
+
+test('writing the settings again keeps what a trial under way added, and nothing else', async () => {
+  const dir = await tempDir();
+  try {
+    const plan = await planContexaConfig(dir);
+    await writeContexaConfig(plan, settingsFor());
+    const plain = await fs.readFile(plan.filePath, 'utf8');
+    const trial = `---\n${TRIAL_NOTE}\ncontexa:\n  pqa:\n    oss:\n      sealed-evidence:\n        sample-percent: 20\n`;
+    for (const newline of ['\n', '\r\n']) {
+      await fs.writeFile(plan.filePath, (plain.replace('SHADOW', 'ENFORCE') + trial).replace(/\n/g, newline));
+      await writeContexaConfig(plan, settingsFor());
+      assert.equal((await fs.readFile(plan.filePath, 'utf8')).replace(/\r\n/g, '\n'), plain + trial);
+    }
+    await fs.writeFile(plan.filePath, plain);
+    await writeContexaConfig(plan, settingsFor());
+    assert.equal(await fs.readFile(plan.filePath, 'utf8'), plain);
   } finally { await fs.remove(dir); }
 });
 

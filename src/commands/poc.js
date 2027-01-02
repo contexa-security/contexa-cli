@@ -7,6 +7,10 @@
 //   check    try a request that should be stopped, with a test account, and note what the decision was
 //   report   write the file, and a page for the customer
 //
+// A trial is a period of the records. Its first file ends it: made again, the file is about the same days, and what comes later is for the
+// next period (start --again). So a decision is counted in one file at most; one that is judged later is among the judgments of the
+// period it was judged in.
+//
 // It reads the records of the engine, and sends nothing: the customer opens the file and mails it, or does not.
 
 const chalk = require('chalk');
@@ -20,20 +24,25 @@ const { getLocale, setCommand, t } = require('../core/i18n');
 const { DECISIONS, address } = require('../core/init-guide');
 const local = require('../core/local-infra');
 const { INSTALL_MODES, loadManifest } = require('../core/manifest');
-const { configValue, projectSettings } = require('../core/project-settings');
+const store = require('../core/model-store');
+const { configValue, projectSettings, sameServer } = require('../core/project-settings');
 const records = require('../core/poc/records');
 const { isOurs, ofOneVersion, page, render, reportOf, wrongOnes } = require('../core/poc/report');
 const { PROMPTS } = require('../core/poc/situation');
 const { SHARE_KEY, loadTrial, saveTrial, shareFor, shareSet, trialFolder, writeShare } = require('../core/poc/state');
-const { EXERCISES, LEAST, STOPPED, faults, ownWordsIn } = require('../core/poc/tally');
+const { EXERCISES, LEAST, STOPPED, faults, modeOf: modeOfRecords, ownWordsIn } = require('../core/poc/tally');
 const { findInstallRoot } = require('./doctor');
+const { addressOf } = require('./model');
 
 const MAIL = 'support@ctxa.ai';
+const PRIVACY = 'https://ctxa.ai/trust#participants';
 const MODE_KEY = 'contexa.security.zerotrust.mode';
 const SAMPLE_KEY = 'contexa.iam.seed.accounts.enabled';
 // Below this, little is left once circumstances fewer than three people share are taken out.
 const FEW_PEOPLE = 10;
-const NEEDED = { days: 14, reviewed: 35, exercises: 12, kinds: 3, waitMs: 60000 };
+// What a person agrees to hand over changes with this number. Who agreed to an earlier list sees the new one before a file is written.
+const TERMS = 2;
+const NEEDED = { days: 14, reviewed: 35, exercises: 12, kinds: 3, tableDecisions: 20, waitMs: 60000 };
 // Test hook: CONTEXA_TEST_POC holds smaller numbers, so that a trial of two weeks can be tried in an hour.
 const needed = () => ({ ...NEEDED, ...JSON.parse(process.env.CONTEXA_TEST_POC || '{}') });
 
@@ -62,14 +71,59 @@ async function readProject(opts) {
   return { root, installRoot, project, settings, engine: version ? version[0] : null, db: records.connection(settings, await local.loadState()) };
 }
 
-async function underWay(root) {
+const roundOf = trial => trial.round || 1;
+const fileOf = (root, trial, name, end) => path.join(trialFolder(root), `${name}${roundOf(trial) > 1 ? `-${roundOf(trial)}` : ''}.${end}`);
+const reportFileOf = (root, trial) => fileOf(root, trial, 'contexa-poc-report', 'json');
+
+// Whether the file of this period was made. The first version of the command did not note it, and left the file.
+const isReported = async (root, trial) => Boolean(trial.reported) || fs.pathExists(reportFileOf(root, trial));
+
+// The trial of a project, or null. The first version of the command gave its periods no number: when a file is older than the period that
+// is under way, it is of the one before, and this one is the second.
+async function trialOf(root) {
   const trial = await loadTrial(root);
+  if (!trial || trial.round || trial.reported) return trial;
+  const made = await fs.stat(reportFileOf(root, trial)).then(stat => stat.mtime.toISOString(), () => null);
+  return made && made < trial.agreedAt ? { ...trial, round: 2 } : trial;
+}
+
+async function underWay(root) {
+  const trial = await trialOf(root);
   if (!trial) throw records.recordsError('POC_NOT_STARTED', 'poc.error.notStarted');
   return trial;
 }
 
+function sayEnded(root, trial) {
+  say(t(trial.reported ? 'poc.start.ended' : 'poc.report.former', reportFileOf(root, trial)));
+  say();
+}
+
+// The records of the trial, up to the end its file gave it.
+const periodOf = trial => ({ from: trial.started, until: (trial.reported && trial.reported.until) || null });
+
+// Which edition of the Contexa model decided since the trial began, in the words of the file. What ran is known for this computer only.
+async function editionOf(project, trial) {
+  const { current, since } = await store.modelState();
+  const record = await store.readEdition(current);
+  const server = record && addressOf(await local.loadState(), record);
+  const { settingsFile, hostFiles } = project.settings;
+  const key = record && record.form === store.GGUF ? 'contexa.llm.chat.ollama.base-url' : 'spring.ai.openai.base-url';
+  if (!server || !sameServer(configValue(settingsFile, hostFiles, key), server)) return 'not known';
+  if (since > trial.agreedAt) return 'more than one';
+  const known = store.releasedAs(current);
+  if (known) return `${known.edition} ${known.version}`;
+  // The commit of a release that is newer than this command; what somebody trained themselves has a shorter name.
+  return current.length === 40 ? 'not known' : 'own';
+}
+
 // The mode an administrator saved counts before the files; ENFORCE is what the engine does when nobody sets one.
 const modeOf = (saved, settings) => (saved || configValue(settings.settingsFile, settings.hostFiles, MODE_KEY) || 'ENFORCE').toUpperCase();
+
+// Whether this computer runs an edition that is given on request. Who was given one has done a trial.
+async function usesOnRequest() {
+  const known = store.releasedAs((await store.modelState()).current);
+  return Boolean(known) && known.edition !== 'community';
+}
 
 function refuseOtherMode(mode, project) {
   if (mode !== 'SHADOW') throw records.recordsError('POC_MODE', 'poc.error.mode', mode, `${address({ saved: project.settings })}/contexa/admin/system-settings`, MODE_KEY);
@@ -83,9 +137,16 @@ async function runStart(opts) {
   const project = await readProject(opts);
   // The sample of contexa init signs people in with accounts made up for it: its records say nothing about real work.
   if (configValue(project.settings.settingsFile, project.settings.hostFiles, SAMPLE_KEY) === 'true') throw records.recordsError('POC_SAMPLE', 'poc.error.sample', SAMPLE_KEY);
-  const before = opts.again ? null : await loadTrial(project.root);
+  const last = await trialOf(project.root);
+  const before = opts.again ? null : last;
+  const done = Boolean(last) && await isReported(project.root, last);
+  if (before && done) return sayEnded(project.root, last);
   const found = records.overview(project.db);
-  refuseOtherMode(modeOf(found.mode, project.settings), project);
+  // The first trial is for getting to know Contexa, so it stops nobody. Who has done one decides the mode themselves, also when this
+  // computer no longer knows of it.
+  const mode = modeOf(found.mode, project.settings);
+  const anyMode = done || Boolean(last && roundOf(last) > 1) || await usesOnRequest();
+  if (!anyMode) refuseOtherMode(mode, project);
   const unknown = found.prompts.filter(prompt => !PROMPTS.includes(prompt));
   if (found.prompts.length && unknown.length === found.prompts.length) throw records.recordsError('POC_PROMPT', 'poc.error.prompt', unknown.join(', '));
 
@@ -96,16 +157,11 @@ async function runStart(opts) {
     return;
   }
   say(chalk.green(t('poc.start.ready', found.lastDay, found.people)));
+  if (mode !== 'SHADOW') warn(t('poc.start.enforce', mode));
   if (found.people < FEW_PEOPLE) warn(t('poc.start.fewPeople', found.people, LEAST));
   if (found.companyRecords === false) warn(t('poc.start.noRecords'));
   say();
-  for (const part of ['leaves', 'stays']) {
-    say(chalk.white(t(`poc.start.${part}`)));
-    for (const line of t(`poc.start.${part}.list`).split('\n')) say(`  - ${line}`);
-    say();
-  }
-  say(t('poc.start.never', MAIL));
-  say();
+  sayTerms();
   if (!opts.yes && !await confirmed(t('poc.start.agree'))) return void say(t('poc.start.notAgreed'));
 
   const accounts = namesIn(opts.testAccount || (opts.yes ? '' : await askAccounts()));
@@ -116,12 +172,26 @@ async function runStart(opts) {
   const share = shareSet(project.settings) || shareFor(found.lastDay);
   const changed = await keepShare(project, share);
   if (changed && !opts.yes) await enter(t('poc.start.restarted'));
-  await saveTrial(project.root, { version: 1, agreedAt: new Date().toISOString(), started: records.newest(project.db), share, accounts, exercises: [] });
+  await saveTrial(project.root, {
+    version: 1, terms: TERMS, round: last ? roundOf(last) + (done ? 1 : 0) : 1, agreedAt: new Date().toISOString(), started: records.newest(project.db),
+    share, accounts, exercises: [], ...(anyMode ? { anyMode } : {}),
+  });
   const need = needed();
   say();
   say(chalk.green(t('poc.start.done', need.days)));
   say(t('poc.start.use', accounts.join(', ')));
   say(t('poc.start.next'));
+  say();
+}
+
+// What the file holds and what it never holds.
+function sayTerms() {
+  for (const part of ['leaves', 'stays']) {
+    say(chalk.white(t(`poc.start.${part}`)));
+    for (const line of t(`poc.start.${part}.list`).split('\n')) say(`  - ${line}`);
+    say();
+  }
+  say(t('poc.start.never', MAIL));
   say();
 }
 
@@ -179,12 +249,14 @@ async function runStatus(opts) {
   title('poc.status.title');
   const project = await readProject(opts);
   const trial = await underWay(project.root);
-  const found = records.progress(project.db, trial.started, trial.accounts);
+  if (await isReported(project.root, trial)) return sayEnded(project.root, trial);
+  const found = records.progress(project.db, periodOf(trial), trial.accounts);
   const steps = stepsOf(trial, found);
   printSteps(steps);
   say();
   const mode = modeOf(records.overview(project.db).mode, project.settings);
-  if (mode !== 'SHADOW') warn(t('poc.status.mode', mode));
+  if (mode !== 'SHADOW') warn(t(trial.anyMode || roundOf(trial) > 1 ? 'poc.start.enforce' : 'poc.status.mode', mode));
+  if (await editionOf(project, trial) === 'more than one') warn(t('poc.status.modelChanged'));
   if (shareSet(project.settings) === null) warn(t('poc.status.shareGone'));
   if (found.decisions === 0) warn(t('poc.status.noDecisions'));
   say(chalk.white(nextStep(steps, found, project)));
@@ -228,7 +300,9 @@ async function runCheck(opts) {
   title('poc.check.title');
   const project = await readProject(opts);
   const trial = await underWay(project.root);
-  say(t('poc.check.only', trial.accounts.join(', ')));
+  if (await isReported(project.root, trial)) return sayEnded(project.root, trial);
+  const mode = modeOf(records.overview(project.db).mode, project.settings);
+  say(t(mode === 'SHADOW' ? 'poc.check.only' : 'poc.check.only.enforce', trial.accounts.join(', '), mode));
   say();
   const need = needed();
   for (;;) {
@@ -265,7 +339,7 @@ async function runCheck(opts) {
     say();
   }
   say();
-  printSteps(stepsOf(trial, records.progress(project.db, trial.started, trial.accounts)).slice(2));
+  printSteps(stepsOf(trial, records.progress(project.db, periodOf(trial), trial.accounts)).slice(2));
   say();
 }
 
@@ -302,21 +376,36 @@ async function runReport(opts) {
   title('poc.report.title');
   const project = await readProject(opts);
   const trial = await underWay(project.root);
-  const found = records.progress(project.db, trial.started, trial.accounts);
+  const reportFile = reportFileOf(project.root, trial);
+  const reported = await isReported(project.root, trial);
+  // The first version of the command did not note where the period of its file ends, so that file is not made again.
+  if (reported && !trial.reported) return sayEnded(project.root, trial);
+  // Everything below is about the same moment, also while the application goes on deciding.
+  const period = { ...periodOf(trial), until: periodOf(trial).until || records.newest(project.db) };
+  const found = records.progress(project.db, period, trial.accounts);
   const steps = stepsOf(trial, found);
   if (steps.some(step => step.have < step.need)) {
     printSteps(steps);
     say();
-    say(chalk.white(nextStep(steps, found, project)));
+    // The engine keeps the texts of decisions for a limited time.
+    say(chalk.white(reported ? t('poc.report.gone', reportFile) : nextStep(steps, found, project)));
     say();
     process.exitCode = 1;
     return;
   }
+  if ((trial.terms || 1) < TERMS) {
+    say(t('poc.report.newTerms'));
+    say();
+    sayTerms();
+    if (!await confirmed(t('poc.report.newTerms.agree'))) return void say(t('poc.start.notAgreed'));
+    say();
+  }
+  const edition = trial.reported ? trial.reported.edition : await editionOf(project, trial);
 
   const spinner = ora({ text: t('poc.report.reading', 0), discardStdin: false }).start();
   let sealed;
   try {
-    sealed = records.sealedSince(project.db, trial.started, trial.accounts, count => { spinner.text = t('poc.report.reading', count); });
+    sealed = records.sealedDuring(project.db, period, trial.accounts, count => { spinner.text = t('poc.report.reading', count); });
   } finally {
     spinner.stop();
   }
@@ -324,7 +413,7 @@ async function runReport(opts) {
   if (!kept.length) {
     throw records.recordsError('POC_PROMPT', 'poc.error.prompt', [...new Set(sealed.decisions.map(decision => decision.prompt || '-'))].join(', ') || '-');
   }
-  const reviews = records.reviewsSince(project.db, trial.started, trial.accounts);
+  const reviews = records.reviewsDuring(project.db, period, trial.accounts);
   const { lines, left } = wrongOnes(reviews, kept);
   if (lines.length) {
     say(t('poc.report.wrong', lines.length, LEAST));
@@ -332,29 +421,44 @@ async function runReport(opts) {
   }
   if (left) say(chalk.gray(t('poc.report.tooRare', left, LEAST)));
   const wrong = await chooseWrong(lines);
+  // The engine keeps the first decisions after each start whatever the share is. When every one of the period was kept, all of them count.
+  const all = kept.filter(decision => decision.inTrial).length === found.decisions;
+  const share = (trial.reported && trial.reported.share) || (all ? 100 : trial.share);
   const report = reportOf({
-    engine: project.engine, prompt, days: found.days, total: found.decisions, share: trial.share, decisions: kept, reviews, exercises: trial.exercises, wrong,
+    engine: project.engine, prompt, edition, found, round: roundOf(trial), share, decisions: kept, reviews, exercises: trial.exercises, wrong,
   });
   if (!report) throw records.recordsError('POC_FEW_PEOPLE', 'poc.error.fewPeople', LEAST);
+  // A file with less in it would only be sent back, and the period goes on as long as no file was made.
+  const least = needed().tableDecisions;
+  if (report.table.decisions < least) {
+    say(chalk.white(t('poc.report.fewKept', report.table.decisions, least)));
+    say();
+    process.exitCode = 1;
+    return;
+  }
   // Nothing is written when there is anything in the report that should not be there.
   const wrongPlaces = [...faults(report), ...ownWordsIn(report, sealed.words)];
   if (wrongPlaces.length) throw records.recordsError('POC_REPORT_UNSAFE', 'poc.error.unsafe', wrongPlaces.length, MAIL);
 
-  const folder = trialFolder(project.root);
-  const reportFile = path.join(folder, 'contexa-poc-report.json');
-  const pageFile = path.join(folder, 'contexa-poc-result.html');
+  const pageFile = fileOf(project.root, trial, 'contexa-poc-result', 'html');
+  const answers = records.answersDuring(project.db, period, trial.accounts);
   await fs.writeFile(reportFile, render(report));
   await fs.writeFile(pageFile, page({
-    lang: getLocale(), project: project.project.projectName, days: found.days, answers: records.answersSince(project.db, trial.started, trial.accounts),
-    reviews, exercises: trial.exercises,
+    lang: getLocale(), project: project.project.projectName, days: found.days, mode: modeOfRecords(found), answers, reviews, exercises: trial.exercises,
   }));
+  await saveTrial(project.root, { ...trial, terms: TERMS, reported: { at: new Date().toISOString(), until: period.until, edition, share } });
   say(chalk.green(t('poc.report.done')));
   say(`  ${t('poc.report.file')}  ${reportFile}`);
   say(`  ${t('poc.report.page')}  ${pageFile}`);
   say();
   say(t('poc.report.look'));
-  say(t('poc.report.mail', MAIL));
   if (!kept.every(decision => isOurs(decision.model))) say(t('poc.report.otherModel'));
+  say();
+  say(t('poc.report.mail', MAIL));
+  for (const line of t('poc.report.mail.text').split('\n')) say(chalk.cyan(`  ${line}`));
+  say();
+  say(t('poc.report.mail.then'));
+  say(t('poc.report.mail.kept', PRIVACY));
   say();
 }
 
@@ -369,4 +473,4 @@ module.exports = function registerPocCommand(program) {
   add('check', runCheck);
   add('report', runReport);
 };
-Object.assign(module.exports, { runStart, runStatus, runCheck, runReport });
+Object.assign(module.exports, { NEEDED, runStart, runStatus, runCheck, runReport });

@@ -15,7 +15,7 @@ const yaml = require('js-yaml');
 const {
   contexaHome, createGradleProject, createSandbox, cliEnv, localStatePath, runCli, runCliSync, snapshotDirectory,
 } = require('./harness');
-const { tensorsFile } = require('./model-fixtures');
+const { active, tensorsFile } = require('./model-fixtures');
 
 const GPU_8G = {
   platform: 'win32', arch: 'x64', isAppleSilicon: false,
@@ -42,7 +42,6 @@ async function adapterFolder(sandbox, seed, config) {
 }
 
 const modelsHome = sandbox => path.join(contexaHome(sandbox), 'models', 'contexa-l1');
-const active = sandbox => fs.readJson(path.join(modelsHome(sandbox), 'active.json'));
 const gpuEnv = (sandbox, more = {}) => cliEnv(sandbox, { CONTEXA_TEST_HARDWARE_PROBE: JSON.stringify(GPU_8G), ...more });
 
 async function newProject(t, name = 'model-app', options = {}) {
@@ -119,7 +118,8 @@ test('install --adapter places the two model files, records their sha256 and set
   assert.equal(config.contexa.security.zerotrust.mode, 'SHADOW');
   assert.match(await fs.readFile(path.join(project, 'build.gradle'), 'utf8'), /spring-boot-starter-contexa/);
   assert.match(result.stdout, new RegExp(`install the Contexa model, edition ${current}`), result.output);
-  assert.match(result.stdout, new RegExp(`Edition ${current} is installed`), result.output);
+  assert.match(result.stdout, new RegExp(`Installed and in use: edition ${current}`), result.output);
+  assert.equal(result.stdout.split('generative AI').length, 2, 'that an AI decides is said, and said once');
   assert.match(result.stdout, /contexa model verify/);
 
   const files = await snapshotDirectory(modelsHome(sandbox));
@@ -355,7 +355,7 @@ test('a second edition keeps the first as the previous one; rollback swaps the t
   const files = await snapshotDirectory(project);
   const back = runCliSync(['model', 'rollback'], { env: cliEnv(sandbox) });
   assert.equal(back.code, 0, back.output);
-  assert.match(back.stdout, new RegExp(`Edition ${first} is in use again; ${second} is kept as the previous one`));
+  assert.match(back.stdout, new RegExp(`In use again: edition ${first}\\. Kept as the previous one: edition ${second}`));
   assert.deepEqual(await active(sandbox), { current: first, previous: second });
   assert.equal((await fs.readJson(localStatePath(sandbox))).vllm.adapter.edition, first, 'the server runs the edition again');
   assert.deepEqual(await snapshotDirectory(project), files, 'the project keeps its settings: the model keeps its name');
